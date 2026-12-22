@@ -1,0 +1,27 @@
+{
+  "name": "cq3d-server",
+  "private": true,
+  "scripts": {
+    "db:check": "bash scripts/check-db.sh",
+    "db:snapshot": "npm run db:check",
+    "dev": "node --watch src/index.js",
+    "start": "node --env-file=.env dist/index.js",
+    "start:production": "node --env-file=.env.production dist/index.js",
+    "dev:lottery": "node src/lottery.js",
+    "start:lottery": "node --env-file=.env dist/lottery.js",
+    "start:lottery:production": "node --env-file=.env.production dist/lottery.js",
+    "build": "node scripts/build.mjs",
+    "test": "bash scripts/check-db.sh test"
+  },
+  "type": "module",
+  "dependencies": {
+    "cookie": "^1.1.1",
+    "express": "^5.3.0",
+    "express-rate-limit": "^8.7.6",
+    "ipaddr.js": "1.9.1",
+    "mysql2": "^3.27.0",
+    "parse5": "^7.3.0",
+    "svg-captcha": "^1.4.0",
+    "ws": "^8.23.3"
+  }
+}

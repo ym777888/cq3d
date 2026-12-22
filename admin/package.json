@@ -1,0 +1,29 @@
+{
+  "name": "cq3d-admin",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node --env-file=.env ./node_modules/vite/bin/vite.js preview",
+    "dev:env": "node --env-file=.env ./node_modules/vite/bin/vite.js",
+    "build:env": "node --env-file=.env ./node_modules/vite/bin/vite.js build",
+    "dev": "vite",
+    "build": "vite build",
+    "preview": "vite preview",
+    "test": "node --test tests/*.test.js"
+  },
+  "dependencies": {
+    "@element-plus/icons-vue": "^2.3.2",
+    "@tiptap/extension-text-style": "^3.35.3",
+    "@tiptap/starter-kit": "^3.35.3",
+    "@tiptap/vue-3": "^3.35.3",
+    "echarts": "^6.1.0",
+    "element-plus": "2.11.8",
+    "vue": "^3.5.47"
+  },
+  "devDependencies": {
+    "@vitejs/plugin-vue": "^5.2.4",
+    "prettier": "^3.10.3",
+    "vite": "^6.4.6"
+  }
+}

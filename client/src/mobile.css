@@ -1,0 +1,112 @@
+/* 移动端复用会员业务组件，一级页面使用红色导航。 */
+.mb-app{--mb-blue:#356da8;min-height:100dvh;background:#fff;color:#333;font:14px Arial,'Microsoft YaHei',sans-serif}.mb-app button{font:inherit;cursor:pointer}.mb-header{height:44px;display:flex;align-items:center;background:var(--mb-blue);color:#fff;position:sticky;top:0;z-index:30;padding:0 10px;gap:12px}.mb-header button{background:none;border:0;color:inherit;padding:4px;display:flex;align-items:center}.mb-header h1{font-size:17px;font-weight:400;margin:0;position:absolute;left:50%;transform:translateX(-50%)}.mb-logo{font-size:25px;font-style:italic;letter-spacing:1px;position:absolute;left:50%;transform:translateX(-50%)}.mb-hamburger{margin-left:auto}.mb-game-title{font-size:16px!important;gap:5px}.mb-line{margin-left:auto}.mb-game-return{margin-left:auto;font-size:13px!important}.mb-header .mb-game-return+.mb-hamburger{margin-left:0}.mb-user-strip{display:flex;align-items:center;gap:12px;padding:12px 15px;border-bottom:1px solid #ddd;min-height:77px}.mb-avatar{display:flex;flex:none;border-radius:50%;border:0;padding:0;background:none;--avatar-size:45px}.mb-user-strip strong{display:block;font-size:16px;font-weight:400;margin-bottom:7px}.mb-user-strip span button{display:inline-flex;border:0;background:none;color:#6da0c9;vertical-align:middle;padding:0 3px}.mb-user-strip>div>span{font-size:13px;color:#666}.mb-personal-link{margin-left:auto;display:flex;flex-direction:column;align-items:center;gap:4px;border:1px solid #b9c6cf;border-radius:4px;background:#fff;color:#666;padding:5px 9px;font-size:12px!important}.mb-center-balance{margin-left:auto;color:#666;font-size:13px}.mb-home-content{padding:15px 12px}.mb-home-games{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px 9px}.mb-home-games button{min-height:55px;padding:8px 2px;background:#fff;border:1px solid #d7d7d7;border-radius:4px;box-shadow:0 2px 4px #0002;font-size:13px;white-space:nowrap}.mb-home-games button:active{background:#eaf3fb}.mb-personal-tabs{display:flex;border-bottom:1px solid #ddd}.mb-personal-tabs button{flex:1;display:flex;align-items:center;justify-content:center;gap:5px;background:#fff;border:0;border-right:1px solid #eee;height:45px;font-size:13px}.mb-personal-tabs button.active{color:#356da8;border-bottom:2px solid #356da8}.mb-account-metrics{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));height:56px;background:#fafafa;border-bottom:1px solid #ddd}.mb-account-metrics button{border:0;border-right:1px solid #eee;background:none;padding:5px 1px;font-size:12px;color:#777}.mb-account-metrics b{display:block;color:#326bb4;font-weight:400;font-size:14px;margin-top:5px}.mb-red{color:#d73c3c!important}.mb-current-result{height:42px;display:flex;align-items:center;gap:7px;padding:3px 7px;font-size:11px;border-bottom:1px solid #bbb;white-space:nowrap}.mb-current-result>div{display:flex;gap:4px}.mb-current-result b{width:24px;height:24px;border:1px solid;border-radius:50%;display:grid;place-items:center;font-size:16px;font-weight:400}.mb-ball-red{color:#e15454}.mb-ball-green{color:#51a65e}.mb-ball-blue{color:#418bc8}.mb-current-result em{color:#de4a4a;font-style:normal}.mb-current-result>button{margin-left:auto;border:0;background:none;padding:0;color:#666}.mb-chat-page{height:100dvh;display:flex;flex-direction:column;overflow:hidden}.mb-chat-page .mb-header,.mb-chat-page .mb-account-metrics{flex-shrink:0}.mb-chat{flex:1;overflow:auto;padding:18px 12px 30px;background-color:#d8e8dd;background-image:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='130' viewBox='0 0 140 130'%3E%3Cg fill='none' stroke='%2397b5a6' stroke-width='1' opacity='.23'%3E%3Cpath d='M12 26l8-9 12 9-12 10zM83 14h20v18H83zM28 83c-18-15-20 10 0 19 20-9 18-34 0-19zM95 79l5-12 6 12 13 2-10 9 3 13-12-7-11 7 2-13-10-9zM48 47l8 8-8 8-8-8z'/%3E%3C/g%3E%3C/svg%3E")}.mb-chat-time{text-align:center;font-size:11px;color:#8b9d91;margin-bottom:20px}.mb-chat-message{display:flex;align-items:flex-start;gap:9px;margin:15px 0;max-width:90%}.mb-robot-avatar{width:36px;height:36px;flex:0 0 36px;background:#28a675;color:#fff;border-radius:4px;display:grid;place-items:center}.mb-chat-message>div>span{font-size:11px;color:#768479}.mb-chat-message p{background:#fff;border:1px solid #c9d2cb;border-radius:4px;padding:11px 13px;line-height:1.6;margin:5px 0;overflow-wrap:anywhere}.mb-chat-message.mine{margin-left:auto;justify-content:flex-end;text-align:right}.mb-chat-message.mine p{background:#b3ed8f;text-align:left}.mb-draw-bubble{font-size:13px}.mb-chat-countdown{margin:25px 5px 25px auto;display:flex;justify-content:flex-end;align-items:center;gap:8px;color:#df4c45}.mb-chat-countdown strong{font-size:35px;font-weight:400}.mb-chat-countdown span{font-size:12px;line-height:1.6}.mb-click-tab{position:fixed;right:0;top:55%;background:#fff;border:1px solid #ccc;border-radius:5px 0 0 5px;color:#999;writing-mode:vertical-rl;padding:12px 6px;letter-spacing:3px;z-index:10}.mb-chat-composer{display:flex;align-items:center;gap:8px;background:#f5f5f5;border-top:1px solid #ccc;padding:6px 9px;min-height:49px}.mb-chat-composer>button{border:0;background:none;color:#7b7b7b;padding:2px}.mb-chat-composer input{min-width:0;flex:1;border:1px solid #ccc;border-radius:4px;height:34px;background:white;padding:4px 8px}.mb-chat-composer .mb-send{background:#27b66d;color:white;border-radius:4px;padding:8px 14px}.mb-composer-actions{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;padding:12px;background:#f3f3f3}.mb-composer-actions button{border:1px solid #ddd;background:#fff;border-radius:4px;padding:10px 2px;font-size:12px}.mb-drawer-overlay,.mb-sheet-overlay{position:fixed;inset:0;background:#0007;z-index:80}.mb-drawer{width:62%;max-width:330px;min-width:230px;height:100dvh;background:#f1f1f1;overflow:auto;box-shadow:3px 0 10px #0002}.mb-drawer>header{background:#356da8;color:#fff;padding:14px 18px;font-size:14px;line-height:1.9}.mb-drawer nav{background:#fff}.mb-drawer nav>button{display:flex;align-items:center;gap:13px;width:100%;height:51px;background:#fff;border:0;border-bottom:1px solid #ddd;padding:8px 20px;text-align:left;font-size:16px}.mb-drawer-icon{border:1px solid;border-radius:6px;display:grid;place-items:center;width:31px;height:31px}.mb-drawer footer{text-align:center;padding:17px;color:#777}.mb-drawer footer button{display:block;margin:auto;border:0;background:none;color:#aaa}.mb-drawer footer strong{font-size:10px;font-weight:400;display:block;margin-top:8px}.mb-sheet-overlay{display:flex;align-items:flex-end}.mb-game-picker,.mb-amount-sheet{width:100%;background:#fff;border-radius:12px 12px 0 0;padding:16px;max-height:80dvh;overflow:auto}.mb-game-picker h3{font-size:16px;text-align:center;margin:0 0 12px}.mb-game-picker>button{width:100%;border:0;border-top:1px solid #eee;background:#fff;display:flex;justify-content:space-between;padding:16px 10px}.mb-game-picker .mb-picker-cancel{justify-content:center;color:#777}.mb-click-layout{display:flex;position:relative;min-height:calc(100dvh - 142px);background:#f5f5f5}.mb-play-sidebar{width:25%;flex-shrink:0;background:#f0f0f0;border-right:1px solid #cfcfcf}.mb-play-sidebar button{display:block;width:100%;min-height:47px;border:0;border-bottom:1px solid #ddd;background:none;color:#777;padding:10px 3px;font-size:14px}.mb-play-sidebar button.active{background:#fff;color:#356da8;border-left:3px solid #356da8}.mb-options-pane{min-width:0;flex:1;background:#fff;padding-bottom:12px}.has-selections .mb-options-pane{padding-bottom:65px}.mb-group-heading,.mb-option-section>h3{width:100%;padding:6px 10px;height:30px;margin:0;background:linear-gradient(#f4f4f4,#e8e8e8);border:0;border-bottom:1px solid #ccc;text-align:left;color:#666;font-size:13px;font-weight:400}.mb-group-heading span{float:right}.mb-option-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))}.mb-option-grid>button{background:#fff;border:0;border-right:1px solid #ddd;border-bottom:1px solid #ddd;min-height:57px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:5px;font-size:16px}.mb-option-grid strong{font-size:13px;font-weight:400;color:#db4e4e}.mb-option-grid>button.selected,.mb-digit-grid>button.selected{background:#fff3cf;box-shadow:inset 0 0 0 1px #dc9d42;color:#bf6a00}.mb-subtypes{display:flex;flex-wrap:wrap;gap:4px;padding:6px;border-bottom:1px solid #ddd}.mb-subtypes button{padding:6px;background:#fff;border:1px solid #ccc;border-radius:3px;font-size:12px}.mb-subtypes .active{background:#356da8;color:#fff;border-color:#356da8}.mb-digit-grid{display:grid;grid-template-columns:repeat(5,1fr);padding:8px;gap:5px}.mb-digit-grid button{height:38px;border:1px solid #ccc;background:#fff;border-radius:3px}.mb-generated{display:flex;flex-wrap:wrap;padding:10px;gap:8px;font-size:12px;max-height:260px;overflow:auto}.mb-help{font-size:11px;color:#999;padding:0 10px}.mb-number-search{display:flex;align-items:center;gap:8px;padding:7px;font-size:11px}.mb-number-search input{width:70%;min-width:0;padding:7px;border:1px solid #ccc}.mb-pager{display:flex;justify-content:center;align-items:center;gap:8px;padding:10px;font-size:11px}.mb-pager button{border:1px solid #ccc;background:#fff;padding:6px}.mb-selection-bar{position:fixed;bottom:0;left:0;right:0;display:flex;align-items:stretch;z-index:35;background:#fff;border-top:1px solid #ccc;padding:7px;gap:8px;min-height:53px}.mb-selection-bar>button{border:1px solid #ccc;border-radius:3px;background:#fff;padding:7px 12px}.mb-selection-bar .mb-selected-total{flex:1;border:0;font-size:12px}.mb-selected-total strong{color:#d84949;margin-left:5px}.mb-confirm-button{background:#356da8!important;border:0!important;color:#fff;border-radius:4px;padding:11px 18px}.mb-amount-sheet header{display:flex;align-items:center;justify-content:space-between}.mb-amount-sheet h3{font-size:16px;margin:0 0 15px}.mb-amount-sheet header button{border:0;background:none;font-size:24px}.mb-amount-sheet label{display:flex;align-items:center;gap:12px}.mb-amount-sheet input{flex:1;min-width:0;border:1px solid #ccc;padding:10px}.mb-amount-chips{display:flex;flex-wrap:wrap;gap:8px;margin:15px 0}.mb-amount-chips button{border:1px solid #ccc;background:#fff;border-radius:3px;padding:8px 12px}.mb-amount-chips .active{border-color:#356da8;color:#356da8}.mb-amount-sheet>.mb-confirm-button{width:100%}.mb-secondary-content{padding:8px;overflow-x:hidden}.mb-app .reference-profile{padding:8px}.mb-app .reference-profile>.subtabs{display:none}.mb-app .panel{min-width:0;overflow:auto}.mb-app table{font-size:11px}.mb-app .filterbar{flex-wrap:wrap;gap:6px}.mb-app .filterbar input,.mb-app .filterbar select{max-width:150px}.mb-options-pane .reference-quick{padding:5px}.mb-options-pane .panel{margin:4px}.mb-options-pane textarea{width:100%;min-width:0}.mb-options-pane .quick-layout{display:block}.mb-options-pane .subtabs{flex-wrap:wrap}.mb-options-pane .subtabs button{padding:6px 4px;font-size:11px}.mb-announcements{padding:15px;line-height:1.8}.mb-announcements h2{font-size:18px}.mb-announcements button{display:block;margin-top:20px;border:1px solid #ccc;background:white;padding:8px 15px}
+@media(max-width:700px){.reference-auth{padding:25px 12px!important;min-width:0!important}.reference-login-box,.reference-agreement{max-width:100%!important;width:380px!important;box-sizing:border-box}.modal{max-width:calc(100vw - 24px);max-height:88dvh;border-radius:10px;overflow:auto}.modal:has(.reference-notice-banner) .reference-notice-banner{display:none}.modal:has(.reference-notice-banner)>header{background:#fff;color:#222;border-bottom:0;justify-content:center}.modal:has(.reference-notice-banner) .modal-body{font-size:14px;line-height:1.8}}
+
+/* 游戏页共用固定开奖摘要，聊天与点击版切换时保持期次和倒计时位置一致。 */
+.mb-draw-summary{flex-shrink:0;background:#fff;border-top:4px solid #f2f2f6;border-bottom:4px solid #f2f2f6;font-size:12px}
+.mb-result-line,.mb-round-line{display:flex;align-items:center;gap:8px;padding:7px 5px;min-height:36px;white-space:nowrap}
+.mb-result-line{border-bottom:1px solid #e5e5e5}.mb-period{color:#306cac;margin-right:auto;font-size:13px}.mb-period small{font-size:9px;color:#666;margin-left:1px}
+.mb-result-equation{display:flex;align-items:center;gap:2px;color:#222}.mb-result-equation b{width:24px;height:24px;display:grid;place-items:center;border:2px solid currentColor;border-radius:50%;font-size:16px;font-weight:500;line-height:1}.mb-equation-sign{font-size:16px;font-weight:bold}.mb-result-equation .mb-sum-ball{background:#2877f0;color:#fff;border-color:#2877f0;font-size:14px}.mb-result-label{font-size:14px}.mb-result-history,.mb-round-line button{border:0;background:none;color:#999;display:flex;padding:0}.mb-round-line em{font-style:normal;color:#ef633b}.mb-round-line .mb-open-clock{color:#36bb47}
+.mb-chat-return{display:flex;align-items:center;justify-content:flex-end;width:100%;gap:4px;padding:6px 10px;color:#356da8;background:#f8f8f8;border:0;border-bottom:1px solid #ddd;font-size:12px!important}
+.mb-chat{position:relative;background-color:#b5dacc;padding:10px 8px 25px}.mb-chat-time{margin-bottom:12px;color:#567c6c}.mb-chat-message{gap:8px;margin:10px 0}.mb-robot-avatar{border-radius:50%;background:#438fac;width:40px;height:40px;flex-basis:40px}.mb-chat-message>div>span{color:#52665d}.mb-chat-message p{padding:6px 10px;border:0;border-radius:6px;margin-top:4px}.mb-draw-bubble{background:#fff;border-radius:6px;padding:10px 12px;margin-top:5px}.mb-draw-bubble>strong{display:block;padding-bottom:7px;border-bottom:1px solid #eee;margin-bottom:7px;font-size:14px}.mb-draw-bubble small{font-size:10px;font-weight:400;color:#888;float:right;margin-left:10px}.mb-draw-bubble>span{display:block;font-size:12px;margin-bottom:8px}.mb-draw-bubble .mb-result-equation{justify-content:center}.mb-chat-countdown{position:sticky;top:12px;float:right;margin:8px 5px 15px 12px;display:block;text-align:center;color:#eb3028}.mb-chat-countdown strong{font-size:30px;font-weight:600;display:block}.mb-chat-countdown span{font-size:12px}.mb-click-tab{background:#62796fbb;color:#fff;border:0;border-radius:0;padding:9px 4px;letter-spacing:2px}.mb-chat-composer{gap:5px;padding:5px 4px;padding-bottom:max(5px,env(safe-area-inset-bottom))}.mb-chat-composer .mb-send{background:#16b421;min-width:67px}.mb-chat-page .mb-draw-summary{flex-shrink:0}
+@media(max-width:360px){.mb-result-line,.mb-round-line{gap:4px}.mb-result-equation b{width:22px;height:22px}.mb-period{font-size:12px}}
+
+/* PC28左下输入面板沿用移动端蓝白边框与底部弹层。 */
+.mb-pc-keyboard{width:100%;max-height:85dvh;overflow:auto;background:#f2f2f6;padding:8px;padding-bottom:max(8px,env(safe-area-inset-bottom))}.mb-pc-keyboard header,.mb-keyboard-tools,.mb-pc-keyboard footer{display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:7px}.mb-pc-keyboard button{border:1px solid #d5d5d5;background:#fff;color:#333;border-radius:3px;padding:7px 5px}.mb-pc-keyboard header button{color:#356da8}.mb-pc-keyboard textarea{width:100%;height:75px;resize:vertical;border:1px solid #ccc;border-radius:3px;padding:8px;font:inherit;background:#fff}.mb-keyboard-tools{font-size:12px;color:#777}.mb-keyboard-sums{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:3px}.mb-pc-keyboard small{display:block;color:#b45454;font-size:10px;margin-top:3px}.mb-keyboard-options{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:3px;margin-top:6px}.mb-keyboard-digits{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:3px;margin:6px 0}.mb-keyboard-digits button{font-size:18px}.mb-pc-keyboard footer{margin:0}.mb-pc-keyboard footer button{flex:1}.mb-pc-keyboard footer .mb-confirm-button{flex:2}
+
+/* 客服页沿用一级页面宽度，仅显示底栏的页面需要为其留出空间。 */
+.mb-app.mb-service-page,
+.mb-app.mb-with-tabs {
+  --mobile-max: 500px;
+  max-width: var(--mobile-max);
+  margin-inline:auto;
+}
+.mb-app.mb-with-tabs {
+  --tab-height: clamp(54px,16.5vw,70px);
+  padding-bottom:calc(var(--tab-height) + 1px + env(safe-area-inset-bottom));
+}
+.mb-app:not(.mb-game-page) .mb-header,
+.mb-app:not(.mb-game-page) .reference-page-title,
+.mb-app:not(.mb-game-page) ~ .modal-backdrop .modal > header {
+  background:linear-gradient(100deg,#bc1908,#920f03);
+}
+.mb-app .mb-personal-tabs button.active {
+  color:#b21c0b;
+  border-bottom-color:currentColor;
+}
+/* 客服内容从标题栏下方延伸到视口底部。 */
+.mb-service-page {
+  display:flex;
+  flex-direction:column;
+  height:100dvh;
+}
+.mb-service-page .mb-header {flex:none}
+.mb-service {
+  flex:1;
+  min-height:0;
+  display:flex;
+  flex-direction:column;
+  align-items:center;
+  justify-content:center;
+  gap:12px;
+  color:#888;
+}
+.mb-service iframe {
+  display:block;
+  width:100%;
+  flex:1;
+  min-height:0;
+  border:0;
+}
+.mb-service svg {color:#60a7d6}
+.mb-app:not(.mb-game-page) ~ .modal-backdrop .modal {
+  border-color:#9d190b;
+}
+.mb-app:not(.mb-game-page) .primary,
+.mb-app:not(.mb-game-page) .reference-password > button,
+.mb-app:not(.mb-game-page) ~ .modal-backdrop .primary {
+  background:#b42110;
+  border-color:#a51d0e;
+}
+.mb-app:not(.mb-game-page) .table-link,
+.mb-app:not(.mb-game-page) .mb-user-strip span button {
+  color:#b42110;
+}
+
+/* 给左侧返回箭头留出完整触控范围，窄屏下仍能操作线路和声音开关。 */
+.mb-game-page .mb-header {
+  padding: 0 4px 0 0;
+  gap: 0;
+}
+.mb-game-page .mb-header .mb-game-title {
+  padding-left: 0;
+  min-width: 0;
+  white-space: nowrap;
+}
+.mb-game-page .mb-header .mb-line {
+  flex: none;
+  margin-inline: auto;
+}
+.mb-game-page .mb-header .mb-bell {
+  width: 40px;
+  height: 44px;
+  flex: none;
+  justify-content: center;
+  margin: 0;
+}
+@media (max-width: 350px) {
+  .mb-game-page .mb-header .mb-game-title { font-size: 14px !important; }
+  .mb-game-page .mb-header .mb-line { font-size: 12px; }
+}
+
+.mb-header .mb-logo {max-width:65%;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.mb-line span {max-width:22vw;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+
+.mb-home-draw {
+  display: block;
+  margin-top: 5px;
+  color: #b21c0b;
+  font-size: clamp(11px, 3vw, 12px);
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}

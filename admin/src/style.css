@@ -1,0 +1,326 @@
+:root {
+  font:
+    14px -apple-system,
+    BlinkMacSystemFont,
+    "PingFang SC",
+    sans-serif;
+  color: #192842;
+  background: #f3f6fb;
+  --el-color-primary: #3067ed;
+  --el-border-radius-base: 7px;
+  font-variant-numeric: tabular-nums;
+}
+* {
+  box-sizing: border-box;
+}
+.shell {
+  --side: 210px;
+}
+.collapsed {
+  --side: 68px;
+}
+aside {
+  position: fixed;
+  inset: 0 auto 0 0;
+  width: var(--side);
+  background: #12213e;
+  color: white;
+  padding: 0 12px 20px;
+  overflow: auto;
+  z-index: 6;
+}
+.brand,
+aside a,
+header,
+.row,
+.heading,
+.filters {
+  display: flex;
+  align-items: center;
+}
+.brand {
+  font: bold 22px Arial;
+  gap: 11px;
+  height: 78px;
+  padding-left: 12px;
+  letter-spacing: 1px;
+}
+aside small {
+  display: block;
+  margin: 23px 15px 9px;
+  color: #8095b7;
+  font-size: 12px;
+}
+aside a {
+  color: #cad5e8;
+  text-decoration: none;
+  gap: 14px;
+  padding: 0 16px;
+  height: 44px;
+  border-radius: 8px;
+  margin-bottom: 3px;
+}
+aside a:hover {
+  background: #20365a;
+}
+aside a.active {
+  background: #3269ec;
+  color: white;
+}
+aside .el-icon,
+header .el-button {
+  font-size: 18px;
+}
+.collapsed aside span,
+.collapsed aside small {
+  display: none;
+}
+.collapsed aside a,
+.collapsed .brand {
+  justify-content: center;
+  padding: 0;
+}
+main {
+  margin-left: var(--side);
+}
+header {
+  height: 64px;
+  background: white;
+  padding: 0 28px 0 14px;
+  border-bottom: 1px solid #e7edf6;
+}
+header span,
+small,
+.cards span {
+  color: #718098;
+}
+header b {
+  color: #263957;
+  font-weight: 500;
+}
+.spacer {
+  flex: 1;
+}
+.avatar {
+  background: #eaf1ff;
+  color: #3067ed;
+  border-radius: 50%;
+  padding: 9px 11px;
+  margin: 0 10px 0 26px;
+}
+article {
+  padding: 24px 28px;
+  max-width: 1740px;
+  margin: auto;
+}
+.row,
+.heading {
+  justify-content: space-between;
+}
+h2,
+h3 {
+  margin: 0;
+  font-weight: 600;
+}
+h2 {
+  font-size: 21px;
+}
+h3 {
+  font-size: 16px;
+}
+.heading,
+.charts,
+.cards,
+.filters {
+  margin-bottom: 18px;
+}
+section {
+  border-radius: 13px;
+  border: 1px solid #e6ecf5;
+  background: white;
+  padding: 21px;
+  min-width: 0;
+  box-shadow: 0 3px 10px #1e407404;
+}
+.cards,
+.charts {
+  display: grid;
+  gap: 18px;
+  grid-template-columns: repeat(4, 1fr);
+}
+.cards strong {
+  font: 600 clamp(21px, 2vw, 31px) Arial;
+  display: block;
+  margin-top: 4px;
+}
+.cards section {
+  padding: 15px 20px 20px;
+}
+.cards .el-icon {
+  border-radius: 11px;
+  width: 39px;
+  height: 39px;
+  font-size: 21px;
+}
+.charts {
+  grid-template-columns: 1.85fr 1fr;
+}
+.plot {
+  height: 250px;
+  margin-top: 16px;
+}
+small {
+  font-size: 13px;
+}
+small i {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #3168f5;
+  margin-right: 7px;
+}
+header i:not(.el-icon) {
+  background: #14b69c;
+}
+.share {
+  margin-top: 19px;
+  font-size: 13px;
+}
+.share .row {
+  margin-bottom: 8px;
+}
+.el-progress-bar__outer {
+  background: #eff3f9;
+}
+.filters {
+  margin-top: 22px;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.filters .el-input {
+  width: 205px;
+}
+.filters .el-select {
+  width: 148px;
+}
+.filters .el-date-editor {
+  max-width: 300px;
+  min-width: 225px;
+}
+.el-table {
+  margin-top: 18px;
+  --el-table-header-bg-color: #f5f8fc;
+  --el-table-header-text-color: #60728e;
+  --el-table-text-color: #304461;
+  --el-table-border-color: #eef2f7;
+}
+.el-table .el-table__cell {
+  padding: 12px 0;
+}
+.el-tag {
+  border: none;
+}
+.el-pagination {
+  margin-top: 20px;
+  justify-content: end;
+}
+.detail {
+  display: flex;
+  padding: 8px 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.detail span {
+  flex: 0 0 105px;
+  color: #7786a0;
+}
+.el-form {
+  margin-top: 16px;
+}
+@media (max-width: 1100px) {
+  .cards,
+  .charts {
+    gap: 10px;
+  }
+  article {
+    padding: 18px;
+  }
+  .cards section {
+    padding: 12px;
+  }
+}
+@media (max-width: 900px) {
+  .cards {
+    grid-template-columns: repeat(2, 1fr);
+  }
+  .charts {
+    grid-template-columns: 1fr;
+  }
+  .shell:not(.collapsed) header {
+    position: relative;
+    z-index: 7;
+  }
+  .shell:not(.collapsed) main {
+    margin-left: 210px;
+  }
+}
+@media (max-width: 600px) {
+  .collapsed aside,
+  header > span {
+    display: none;
+  }
+  main {
+    margin: 0;
+  }
+  article,
+  section {
+    padding: 12px;
+  }
+  .cards .el-icon {
+    width: 25px;
+    height: 25px;
+    font-size: 16px;
+  }
+  .cards strong {
+    font-size: 18px;
+  }
+  .shell:not(.collapsed) main {
+    margin: 0;
+  }
+  aside {
+    top: 64px;
+  }
+  .el-pagination {
+    overflow: auto;
+    justify-content: start;
+  }
+  small {
+    font-size: 11px;
+  }
+}
+.draw-url {
+  color: var(--el-color-primary);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.draw-url:hover,
+.draw-url:focus-visible {
+  text-decoration: underline;
+}
+.operator-name {
+  max-width: 125px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  margin-right: 14px;
+}
+header .el-button.is-link {
+  font-size: 14px;
+}
+@media (max-width: 600px) {
+  .operator-name,
+  header .avatar {
+    display: none;
+  }
+}

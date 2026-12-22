@@ -1,0 +1,22 @@
+# 各端依赖、构建缓存与本地产物
+node_modules/
+dist/
+coverage/
+.vite/
+*.tsbuildinfo
+
+# 发布产物，仅在本地生成
+/ftp/
+
+# 本地环境与敏感配置；示例配置保留版本管理
+.env
+.env.*
+!.env.example
+!.env.*.example
+*.local
+*.log
+
+# 系统与编辑器临时文件
+.DS_Store
+Thumbs.db
+/server/.local-db/
