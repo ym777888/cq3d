@@ -1,3 +1,5 @@
+import { betLimits } from "./parameters.js";
+import { gameKey, playsFor } from "./play-registry.js";
 import { existsSync, readFileSync, writeFileSync, renameSync } from "node:fs";
 import { randomInt, randomUUID } from "node:crypto";
 const pick = (list) => list[randomInt(list.length)];
@@ -5,35 +7,49 @@ const pick = (list) => list[randomInt(list.length)];
 /** 每期生成不同数量的测试账号，头像与昵称在本期内固定。 */
 export function testMembers() {
   const avatars = Array.from({ length: 48 }, (_, i) => i);
-  return Array.from({ length: randomInt(3, 11) }, () => ({
+  const names = new Set();
+  const count = randomInt(3, 11);
+  while (names.size < count) names.add("模拟" + randomInt(100, 1000));
+  return Array.from(names, (name) => ({
     key: randomUUID(),
     avatar: avatars.splice(randomInt(avatars.length), 1)[0],
-    name: "***" + randomInt(100, 1000),
+    name,
   }));
 }
-/** 只接受可覆盖整数的玩法区间。测试记录没有订单或会员主键。 */
-export function testMessage(room, at) {
+
+/** 测试成员没有会员专属限额。按整数元从玩法、全局单注及本期剩余额度的交集中取值。 */
+export function testMessage(room, at, limits) {
   const { period, open } = room.round();
-  if (!open || !room.rules.length) return;
-  const rule = pick(room.rules),
-    lo = Math.ceil(Number(rule.min_amount)),
-    hi = Math.floor(Number(rule.max_amount));
-  if (
-    !Number.isInteger(lo) ||
-    !Number.isInteger(hi) ||
-    lo < 1 ||
-    hi < lo ||
-    hi > 100000
-  )
-    return;
+  if (!open || !period || !room.rules.length) return;
+  const ranges = room.rules
+    .map((rule) => {
+      const [min, max] = limits.range(rule.min_amount, rule.max_amount);
+      return { rule, lo: Math.ceil(+min), hi: Math.floor(+max) };
+    })
+    .filter(({ lo, hi }) => lo >= 1 && lo <= hi && hi <= 100000);
+  if (!ranges.length) return;
+  // 只发整元，先向下取整每轮上限，避免剩余不足一元时向上取整。
+  const cap = limits.round === "" ? Infinity : Math.floor(Number(limits.round));
+  const minimum = Math.min(...ranges.map((r) => r.lo));
+  const remaining = (member) => cap - (room.spent.get(member.key) ?? 0);
+  const available = room.members.filter(
+    (member) => remaining(member) >= minimum,
+  );
+  if (!available.length) return;
+  const member = pick(available);
+  const left = remaining(member);
+  const { rule, lo, hi } = pick(ranges.filter((r) => r.lo <= left));
+  const amount = randomInt(lo, Math.min(hi, left) + 1);
+  // 即使当时未设置每轮上限也要累计，便于本期中途收紧额度。消息截断不退还额度。
+  room.spent.set(member.key, (room.spent.get(member.key) ?? 0) + amount);
   return {
-    ...pick(room.members),
+    ...member,
     id: randomUUID(),
     type: "bet",
     at,
     period,
     label: [rule.play, rule.option_key].filter(Boolean).join(" "),
-    cents: randomInt(lo, hi + 1) * 100,
+    cents: amount * 100,
   };
 }
 
@@ -52,18 +68,25 @@ export function createRoomFixture(pool, now = Date.now, file) {
       phase: c.phase,
     };
   }
-  /** 当前期与最近三期的测试记录只在开发进程内保留，等待接口时不清空上一期。 */
+  /** 当前期与最近三期的测试记录只在业务进程内保留，等待接口时不清空上一期。 */
   function transition(room, period) {
     if (room.period === period) return;
+    const previous = room.archive.get(period);
+    room.archive.delete(period);
     if (room.period && room.messages.length) {
-      room.archive.set(room.period, room.messages);
+      room.archive.set(room.period, {
+        messages: room.messages,
+        members: room.members,
+        spent: room.spent,
+      });
       while (room.archive.size > 3)
         room.archive.delete(room.archive.keys().next().value);
     }
+    // 断线或临时空期后恢复同一期时，身份、消息和已用额度一起恢复。
     room.period = period;
-    room.members = testMembers();
-    room.messages = room.archive.get(period) ?? [];
-    room.archive.delete(period);
+    room.members = previous?.members ?? testMembers();
+    room.messages = previous?.messages ?? [];
+    room.spent = previous?.spent ?? new Map();
     broadcast(room.code, snapshot(room));
   }
   function onCycle(code, cycle) {
@@ -85,7 +108,9 @@ export function createRoomFixture(pool, now = Date.now, file) {
   function snapshot(room) {
     return {
       enabled: true,
-      messages: [...room.archive.values()].flat().concat(room.messages),
+      messages: [...room.archive.values()]
+        .flatMap((v) => v.messages)
+        .concat(room.messages),
     };
   }
   /** 关闭后即使旧的限额查询才返回，也不能发出消息或重启循环。 */
@@ -93,10 +118,13 @@ export function createRoomFixture(pool, now = Date.now, file) {
     const { code } = room;
     const version = room.version;
     try {
-      const [configured] = await pool.execute(
-        "SELECT play,option_key,min_amount,max_amount,enabled FROM play_rules WHERE game=?",
-        [code],
-      );
+      const [[configured], limits] = await Promise.all([
+        pool.execute(
+          "SELECT play,option_key,min_amount,max_amount,enabled FROM play_rules WHERE game=?",
+          [code],
+        ),
+        betLimits(pool),
+      ]);
       if (rooms.get(code) !== room || version !== room.version) return;
       room.rules = configured.length
         ? configured.filter((r) => r.enabled)
@@ -104,7 +132,7 @@ export function createRoomFixture(pool, now = Date.now, file) {
       const at = now(),
         round = current(room);
       transition(room, round.period);
-      const message = testMessage(room, at);
+      const message = testMessage(room, at, limits);
       if (message) {
         room.messages.push(message);
         if (room.messages.length > 100) room.messages.shift();
@@ -123,9 +151,11 @@ export function createRoomFixture(pool, now = Date.now, file) {
   }
   function start(code, at) {
     const options =
-      code === "pc28"
-        ? ["大", "小", "单", "双", "和值 10", "和值 15"]
-        : ["百大", "十小", "个单", "个双", "直选 358"];
+      gameKey(code) === "cqssc"
+        ? playsFor(code).catalog.map((v) => v.label)
+        : code === "pc28"
+          ? ["大", "小", "单", "双", "和值 10", "和值 15"]
+          : ["百大", "十小", "个单", "个双", "直选 358"];
     const room = {
       code,
       start: at,
@@ -134,6 +164,7 @@ export function createRoomFixture(pool, now = Date.now, file) {
       period: null,
       members: testMembers(),
       messages: [],
+      spent: new Map(),
       archive: new Map(),
       fallback: options.map((play) => ({
         play,

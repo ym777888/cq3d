@@ -1,35 +1,41 @@
 <script setup lang="ts">
-/** 加拿大 PC28 两种录入方式共用期次、报价和确认单。只有二次确认才请求扣款。 */
+/** 所有房间的聊天面板与 PC28 点击版共用期次、报价和确认单。只有二次确认才请求扣款。 */
 import { computed, ref, watch, onMounted } from "vue";
-import {
-  Grid3X3,
-  Delete,
-  ChevronLeft,
-  ChevronRight,
-  Pencil,
-  CornerDownLeft,
-} from "lucide-vue-next";
+import { Grid3X3, Pencil } from "lucide-vue-next";
+import { games } from "../catalog";
+import ChatPicker from "./ChatPicker.vue";
 import { api, member, syncMember } from "../session";
 import { store } from "../store";
-import { pcLines, stakeCents } from "../room";
-type Rate = { label: string; odds: string; minimum: string; maximum: string };
+import { inputCents, stakeCents } from "../room";
+type Rate = {
+  play: string;
+  choice: string;
+  label: string;
+  odds: string;
+  minimum: string;
+  maximum: string;
+};
 type Entry = { label: string; cents: number; odds: string };
-const props = defineProps<{ board: boolean; period: string; open: boolean }>();
+const props = defineProps<{
+  game: string;
+  board: boolean;
+  period: string;
+  open: boolean;
+}>();
 const emit = defineEmits<{
   back: [];
   notice: [message: string];
   presets: [];
-  expand: [open: boolean];
 }>();
-const keyboard = ref(false),
-  text = ref(""),
+const picker = ref(false),
+  group = ref(""),
   selected = ref<string[]>([]),
-  amount = ref(""),
+  amount = ref(props.board ? "" : "100"),
   rates = ref<Rate[]>([]),
+  remainingCents = ref<number | null>(null),
   loading = ref(false),
   busy = ref(false),
   error = ref(""),
-  offset = ref(0),
   position = ref("");
 const review = ref<{
   items: Entry[];
@@ -60,43 +66,13 @@ const extra = [
 ];
 const sides = ["大", "小", "单", "双"];
 const positions = ["百", "十", "个"];
-const keys = [
-  "=",
-  "豹子",
-  "顺子",
-  "对子",
-  "删除",
-  "大",
-  "1",
-  "2",
-  "3",
-  "大单",
-  "小",
-  "4",
-  "5",
-  "6",
-  "大双",
-  "单",
-  "7",
-  "8",
-  "9",
-  "小单",
-  "双",
-  "极大",
-  "0",
-  "极小",
-  "小双",
-  "庄",
-  "庄对",
-  "和",
-  "闲对",
-  "闲",
-  "红波",
-  "绿波",
-  "蓝波",
-  ".",
-  "换行",
-];
+import type { Choice } from "./picker";
+const catalog = ref<Choice[]>([]);
+const code = computed(
+  () =>
+    store.games.find((g) => g.title === props.game)?.id ??
+    games.find((g) => g.name === props.game)?.id,
+);
 const grid = computed(() =>
   position.value
     ? [..."0123456789"].map((n) => position.value + n)
@@ -106,8 +82,18 @@ const price = computed(() => new Map(rates.value.map((v) => [v.label, v])));
 const total = computed(() =>
   review.value
     ? review.value.items.reduce((n, v) => n + v.cents, 0)
-    : selected.value.length * stakeCents(amount.value),
+    : selected.value.length * inputCents(amount.value),
 );
+/** 正好用完剩余额度可提交，已无额度或整单超额时立即阻止确认。 */
+const roundWarning = computed(() => {
+  const left = remainingCents.value;
+  if (loading.value || left === null) return "";
+  if (left === 0 || total.value > left)
+    return (
+      "已达到每轮最大限注，本期剩余可下注 " + (left / 100).toFixed(2) + " 元"
+    );
+  return "";
+});
 const money = (v: number) => String(v / 100);
 const display = (v: string) => (v.startsWith("和值") ? v.slice(2) : v);
 function color(label: string) {
@@ -124,10 +110,25 @@ async function refresh() {
   const id = ++seq;
   loading.value = true;
   try {
-    const next = await api<Rate[]>("pcBook", "member");
-    if (seq === id) rates.value = next;
+    if (!code.value) throw Error("彩种无效");
+    const account = member.value;
+    const next = await api<
+      | Rate[]
+      | {
+          rates: Rate[];
+          catalog?: typeof catalog.value;
+          balance: number;
+          remainingCents: number | null;
+        }
+    >("pcBook", "member", { game: code.value, withBudget: true });
+    if (seq !== id || member.value !== account) return;
+    catalog.value = Array.isArray(next) ? [] : (next.catalog ?? []);
+    rates.value = Array.isArray(next) ? next : next.rates;
+    remainingCents.value = Array.isArray(next) ? null : next.remainingCents;
+    if (!Array.isArray(next)) store.balance = next.balance;
   } catch (e) {
     if (seq === id) {
+      catalog.value = [];
       rates.value = [];
       error.value = (e as Error).message;
     }
@@ -136,17 +137,16 @@ async function refresh() {
   }
 }
 function clear() {
-  text.value = "";
   selected.value = [];
-  amount.value = "";
+  amount.value = props.board ? "" : "100";
   review.value = null;
   error.value = "";
   position.value = "";
-  offset.value = 0;
+  group.value = "";
 }
-function toggleKeyboard(on: boolean) {
-  keyboard.value = on;
-  emit("expand", on);
+function togglePicker(on: boolean) {
+  picker.value = on;
+  error.value = "";
   if (on) void refresh();
 }
 onMounted(() => {
@@ -156,18 +156,18 @@ watch(
   () => props.board,
   () => {
     clear();
-    toggleKeyboard(false);
+    togglePicker(false);
     if (props.board) void refresh();
   },
 );
 watch(
   () => props.period,
   (p, old) => {
-    if (!old || old === p || busy.value) return;
-    const hadDraft = selected.value.length || text.value || review.value;
+    if (old === p || busy.value) return;
+    const hadDraft = selected.value.length || review.value;
     clear();
     if (hadDraft) error.value = "期次已切换，请重新选号";
-    if (props.board || keyboard.value) void refresh();
+    if (props.board || picker.value) void refresh();
   },
 );
 function pick(label: string) {
@@ -180,25 +180,70 @@ function pick(label: string) {
   selected.value = selected.value.includes(label)
     ? selected.value.filter((x) => x !== label)
     : [...selected.value, label];
-  if (!selected.value.length) amount.value = "";
+  if (props.board && !selected.value.length) amount.value = "";
 }
-function key(value: string) {
+/** 快捷键只调整每注金额。先取所选玩法的共同区间，均分时向下取整到分。 */
+function adjust(action: string) {
   error.value = "";
-  if (value === "删除") text.value = text.value.slice(0, -1);
-  else if (value === "换行") text.value += "\n";
-  else text.value += value.startsWith("和值") ? value + "=" : value;
+  const count = selected.value.length;
+  const chosen = selected.value.map((label) => price.value.get(label));
+  if (chosen.some((r) => !r)) {
+    error.value = "所选玩法已停用，请重置后重新选择";
+    return;
+  }
+  const minimum = Math.max(
+    100,
+    ...chosen.map((r) => Math.round(Number(r!.minimum) * 100)),
+  );
+  const maximum = Math.min(
+    10000000,
+    ...chosen.map((r) => Math.round(Number(r!.maximum) * 100)),
+  );
+  if (minimum > maximum) {
+    error.value = "所选玩法的单注限额不一致，请分开下注";
+    return;
+  }
+  const current = stakeCents(amount.value);
+  let value: number;
+  if (action === "+" || action === "-") {
+    value = Math.max(
+      minimum,
+      Math.min(maximum, current + (action === "+" ? 10000 : -10000)),
+    );
+  } else {
+    if (!count) {
+      error.value = "请先选择玩法";
+      return;
+    }
+    if (action === "最小") value = minimum;
+    else if (action === "最大") value = maximum;
+    else {
+      const balance = Math.round(store.balance * 100);
+      const budget = Math.min(
+        action === "一半" ? Math.floor(balance / 2) : balance,
+        remainingCents.value ?? Infinity,
+      );
+      value = Math.min(maximum, Math.floor(budget / count));
+      // 可用金额不足最低投注额时不能擅自增加实际使用的余额。
+      if (value < minimum) {
+        error.value =
+          action + "可用金额不足，每注至少 " + money(minimum) + " 元";
+        return;
+      }
+    }
+  }
+  amount.value = money(value);
 }
 /** 确认单冻结当前期号和赔率。切换期号后不能沿用旧草稿。 */
 function prepare() {
   error.value = "";
   try {
+    if (loading.value || roundWarning.value) return;
     if (!props.open) throw Error("当前未开盘");
-    const lines = props.board
-      ? selected.value.map((label) => ({
-          label,
-          cents: stakeCents(amount.value),
-        }))
-      : pcLines(text.value);
+    const lines = selected.value.map((label) => ({
+      label,
+      cents: stakeCents(amount.value),
+    }));
     if (!lines.length) throw Error("请先选择玩法");
     const items = lines.map((v) => {
       const r = price.value.get(v.label);
@@ -243,12 +288,12 @@ async function submit() {
     const result = await api<{ batch: string; balance: number }>(
       "submit",
       "member",
-      { ...draft, game: "pc28" },
+      { ...draft, game: code.value },
     );
     if (member.value !== draft.account) return;
     store.balance = result.balance;
     clear();
-    toggleKeyboard(false);
+    togglePicker(false);
     emit("back");
     emit("notice", "下单成功 · 注单 " + result.batch);
     void syncMember().catch(() => emit("notice", "已受理，请在未结明细核对"));
@@ -268,7 +313,7 @@ async function submit() {
 }
 </script>
 <template>
-  <div class="pc-orders" :class="{ full: board || keyboard }">
+  <div class="pc-orders" :class="{ full: board }">
     <template v-if="board">
       <nav class="tabs">
         <button
@@ -313,110 +358,50 @@ async function submit() {
         </div>
       </div>
     </template>
-    <template v-else-if="keyboard">
-      <div class="editor">
-        <header>
-          <span>第{{ period }}期</span
-          ><button @click="toggleKeyboard(false)">收起</button>
-        </header>
-        <textarea
-          v-model="text"
-          aria-label="下单内容"
-          placeholder="每行一注，例如 大50 或 和值17=20"
-          maxlength="2600"
-          spellcheck="false"
-        />
-        <div class="actions">
-          <button
-            @click="
-              text = '';
-              error = '';
-            "
-          >
-            清空</button
-          ><button
-            class="primary"
-            :disabled="!open || loading || !rates.length || !text.trim()"
-            @click="prepare"
-          >
-            下注
-          </button>
-        </div>
-      </div>
-    </template>
     <div v-else class="composer">
-      <button aria-label="打开下单键盘" @click="toggleKeyboard(true)">
+      <button aria-label="打开聊天下注" @click="togglePicker(true)">
         <Grid3X3 :size="24" />
       </button>
       <input
-        aria-label="下单指令"
-        :value="text.replaceAll('\n', ' ')"
+        aria-label="聊天下注"
+        placeholder="点击选择玩法"
+        :value="selected.join('、')"
         readonly
-        @click="toggleKeyboard(true)"
+        @click="togglePicker(true)"
+        @keydown.enter="togglePicker(true)"
       />
-      <button
-        class="rules"
-        @click="
-          text
-            ? toggleKeyboard(true)
-            : $router.push({ path: '/rules', query: { game: '加拿大PC28' } })
-        "
-      >
-        {{ text ? "下注" : "规则" }}
-      </button>
+      <button class="bet" @click="togglePicker(true)">下注</button>
     </div>
+    <ChatPicker
+      v-if="picker && !review"
+      v-model:group="group"
+      v-model:amount="amount"
+      :game="game"
+      :catalog="catalog"
+      :rates="rates"
+      :selected="selected"
+      :loading="loading"
+      :open="open"
+      :error="error"
+      :round-warning="roundWarning"
+      @close="togglePicker(false)"
+      @pick="pick"
+      @adjust="adjust"
+      @reset="clear"
+      @prepare="prepare"
+      @update:amount="error = ''"
+    />
     <p
       v-if="
-        (keyboard || board) &&
+        board &&
         !review &&
-        (error || !open || (!rates.length && !loading))
+        (roundWarning || error || !open || (!rates.length && !loading))
       "
       class="error"
       role="status"
     >
-      {{ error || (!open ? "当前未开盘" : "暂无已开放玩法") }}
+      {{ roundWarning || error || (!open ? "当前未开盘" : "暂无已开放玩法") }}
     </p>
-    <template v-if="keyboard">
-      <div class="strip">
-        <button
-          aria-label="上一组和值"
-          @click="offset = Math.max(0, offset - 6)"
-        >
-          <ChevronLeft :size="17" />
-        </button>
-        <button
-          v-for="v in options.slice(offset, offset + 6)"
-          :key="v"
-          @click="key(v)"
-        >
-          和{{ display(v) }}<small>{{ price.get(v)?.odds || "—" }}</small>
-        </button>
-        <button
-          aria-label="下一组和值"
-          @click="offset = Math.min(24, offset + 6)"
-        >
-          <ChevronRight :size="17" />
-        </button>
-      </div>
-      <div class="keys">
-        <button
-          v-for="v in keys"
-          :key="v"
-          :aria-label="v"
-          :class="{
-            digit: /^\d$/.test(v),
-            utility: ['删除', '=', '换行'].includes(v),
-          }"
-          @click="key(v)"
-        >
-          <Delete v-if="v === '删除'" :size="18" /><CornerDownLeft
-            v-else-if="v === '换行'"
-            :size="18"
-          /><template v-else>{{ v }}</template>
-          <small v-if="price.has(v)">{{ price.get(v)?.odds }}</small>
-        </button>
-      </div>
-    </template>
     <div v-if="board && selected.length" class="amount">
       <div class="count">
         已选 <b>{{ selected.length }}</b> 注　<b>{{ money(total) }}</b> 元
@@ -446,7 +431,11 @@ async function submit() {
           maxlength="9"
           placeholder="每注金额"
         /><button @click="clear()">取消</button
-        ><button class="primary" :disabled="!open || !amount" @click="prepare">
+        ><button
+          class="primary"
+          :disabled="!open || !amount || loading || !!roundWarning"
+          @click="prepare"
+        >
           确认
         </button>
       </div>
@@ -459,7 +448,7 @@ async function submit() {
         aria-label="确认下单"
       >
         <section>
-          <h3>加拿大PC28 · 第{{ review.period }}期</h3>
+          <h3>{{ game }} · 第{{ review.period }}期</h3>
           <div class="lines">
             <div v-for="(line, i) in review.items" :key="i">
               <strong>{{ line.label }}</strong><span>赔率 {{ line.odds }}</span
@@ -510,8 +499,7 @@ async function submit() {
   overscroll-behavior: contain;
 }
 button,
-input,
-textarea {
+input {
   font: inherit;
   color: inherit;
   min-width: 0;
@@ -541,12 +529,9 @@ small {
   font-variant-numeric: tabular-nums;
 }
 .composer,
-.actions,
-header,
 .buttons,
 .chips,
-.tabs,
-.strip {
+.tabs {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -565,8 +550,8 @@ header,
   padding: 0 6px;
   cursor: pointer;
 }
-.composer .rules {
-  background: #18aa24;
+.composer .bet {
+  background: #b42110;
   color: white;
   border-radius: 4px;
   width: 21%;
@@ -597,8 +582,7 @@ header,
   flex: 1;
   min-height: 95px;
 }
-.grid,
-.keys {
+.grid {
   display: grid;
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 1px;
@@ -634,93 +618,6 @@ header,
 }
 .picked {
   background: #ffcc56;
-}
-.editor {
-  display: flex;
-  flex-direction: column;
-  flex: 1;
-  min-height: 116px;
-  background: #f0eafb;
-}
-header,
-.actions {
-  padding: 3px 8px;
-  justify-content: space-between;
-  color: #3669ac;
-  font-size: 13px;
-}
-header button,
-.actions button {
-  background: transparent;
-  padding: 0 10px;
-  min-height: 26px;
-}
-header button,
-.actions .primary {
-  background: #346eae;
-  color: #fff;
-  border-radius: 4px;
-}
-textarea {
-  border: 0;
-  border-bottom: 1px dashed #c7bfd6;
-  flex: 1;
-  min-height: 48px;
-  resize: none;
-  background: transparent;
-  font-size: 15px;
-  line-height: 1.45;
-  padding: 5px 9px;
-  outline-offset: -2px;
-}
-.strip,
-.keys {
-  background: #d7dbe2;
-  padding: 3px;
-  gap: 3px;
-  flex: none;
-}
-.strip {
-  padding-bottom: 0;
-}
-.strip button {
-  flex: 1;
-  border-radius: 4px;
-  color: #286245;
-  font-size: 12px;
-}
-.strip button:first-child,
-.strip button:last-child {
-  background: transparent;
-  flex: 0 0 20px;
-  color: #708098;
-}
-.keys button {
-  border-radius: 5px;
-  color: #28562a;
-  min-height: clamp(30px, 5.1dvh, 44px);
-  box-shadow: 0 1px 1px #0002;
-}
-.keys small,
-.strip small {
-  color: #676767;
-  font-size: 10px;
-}
-.keys .digit {
-  font-size: 21px;
-  color: #507fc0;
-  font-weight: bold;
-}
-.keys .utility {
-  background: #b9c1cc;
-  color: #2d3849;
-}
-.keys button:last-child {
-  background: #619bd8;
-  color: #fff;
-}
-.keys {
-  padding-bottom: max(4px, env(safe-area-inset-bottom));
 }
 .error {
   font-size: 13px;

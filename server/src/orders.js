@@ -1,13 +1,13 @@
 import { rows } from "./core.js";
 
-/** 订单与账变只从正式表读取。省略会员编号时仅供已鉴权的管理端使用。 */
+/** 订单与账变只从正式表读取，赔率取下单快照，保留原始小数精度。省略会员编号时仅供已鉴权的管理端使用。 */
 export async function records(pool, id) {
   const where = id == null ? "" : " WHERE b.member_id=?",
     args = id == null ? [] : [id];
   const data = await rows(
     pool,
     `SELECT o.id,b.id batch,m.login AS \`member\`,g.title game,b.period,b.source,COALESCE(b.tag,'') tag,
- CONCAT_WS(' · ',o.play,NULLIF(o.option_key,'')) content,o.amount,o.prize,o.state,
+ CONCAT_WS(' · ',o.play,NULLIF(o.option_key,'')) content,o.amount,o.odds_snapshot AS odds,o.prize,o.state,
  DATE_FORMAT(b.created_at+INTERVAL 8 HOUR,'%Y/%m/%d %H:%i:%s') time,
  DATE_FORMAT(o.finished_at+INTERVAL 8 HOUR,'%Y/%m/%d %H:%i:%s') finished,
  COALESCE((SELECT SUM(delta) FROM ledger_entries l WHERE l.order_id=o.id AND l.kind='rebate'),0) rebate

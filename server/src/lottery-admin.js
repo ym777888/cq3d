@@ -1,3 +1,5 @@
+import { setTimeout as delay } from "node:timers/promises";
+import { readyForSettlement } from "./pc-settlement.js";
 import { check, rows, transaction } from "./core.js";
 
 /** 单次采集只保存白名单摘要，不记录 URL、响应正文、异常原文或上游账号。 */
@@ -62,6 +64,7 @@ async function status(c, now, lock = false) {
   const pending = !!r?.restart_target && now - Number(r.restart_at) < 30000;
   return {
     online,
+    manualSettlement: online && s.manualSettlement === true,
     pending,
     instance: s?.instance ?? null,
     started: s?.started ?? null,
@@ -151,4 +154,71 @@ export function requestRestart(pool, now, operator, instance) {
     );
     return { accepted: true };
   });
+}
+
+/**
+ * 按选中的明细定位主单，锁住主单串行检查重复请求。
+ * @param orderId 管理员选中的未结明细编号
+ * @returns 开奖进程确认的结果，等待超时只返回排队状态
+ */
+export async function requestSettlement(pool, now, operator, orderId) {
+  check(/^[1-9]\d{0,19}$/.test(String(orderId)), "注单编号无效");
+  const requestId = await transaction(pool, async (c) => {
+    const [order] = await rows(
+      c,
+      "SELECT b.id,o.state FROM orders o JOIN order_batches b ON b.id=o.batch_id WHERE o.id=? FOR UPDATE",
+      [String(orderId)],
+    );
+    check(
+      order?.state === "pending",
+      "注单不存在、已撤销或已结算，请刷新",
+      409,
+    );
+    const [existing] = await rows(
+      c,
+      "SELECT id FROM manual_settlements WHERE batch_id=? AND state='pending'",
+      [order.id],
+    );
+    // 心跳在线不代表当前运行的代码能消费请求。升级期间保留旧请求，不重复入队。
+    const service = await status(c, now());
+    check(service.online, "开奖服务离线，请恢复服务后重试", 409);
+    check(
+      service.manualSettlement,
+      existing
+        ? "主单已排队，当前开奖进程未声明支持手动结算。请更新并重启开奖服务，无需重复提交"
+        : "当前开奖进程未声明支持手动结算，请先更新并重启开奖服务",
+      409,
+    );
+    if (existing) return existing.id;
+    check(
+      await readyForSettlement(c, order.id),
+      "尚无可用的正式开奖结果，或期次、来源、扣款流水不匹配",
+      409,
+    );
+    const result = await rows(
+      c,
+      "INSERT INTO manual_settlements(batch_id,operator_id) VALUES(?,?)",
+      [order.id, operator],
+    );
+    await rows(
+      c,
+      "INSERT INTO audit_events(operator_id,action_code,target_ref) VALUES(?,'请求手动结算',?)",
+      [operator, "主单 M" + order.id],
+    );
+    return result.insertId;
+  });
+  // 释放连接和业务锁后等待回执。客户端断开不撤销已经受理的请求。
+  for (let i = 0; i < 10; i++) {
+    await delay(500);
+    const [result] = await rows(
+      pool,
+      "SELECT state,message FROM manual_settlements WHERE id=?",
+      [requestId],
+    );
+    if (result.state !== "pending") return result;
+  }
+  return {
+    state: "pending",
+    message: "已提交开奖服务，尚未收到结算结果，请稍后刷新核对",
+  };
 }

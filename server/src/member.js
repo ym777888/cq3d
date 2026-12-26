@@ -1,3 +1,4 @@
+import { playsFor } from "./play-registry.js";
 import { drawGameSql } from "./draw-source.js";
 import { branding } from "./parameters.js";
 import { historyStart } from "./draw-history.js";
@@ -25,7 +26,7 @@ export async function profile(pool, id) {
   );
   const games = await rows(
     pool,
-    `SELECT title,enabled,official_draw_url url,COALESCE(calculation_rules,'') calculationRules,COALESCE(betting_rules,'') bettingRules,hours_zone zone,TIME_FORMAT(opens_local,IF(SECOND(opens_local),'%H:%i:%s','%H:%i')) opens,TIME_FORMAT(closes_local,IF(SECOND(closes_local),'%H:%i:%s','%H:%i')) closes FROM games ORDER BY game`,
+    `SELECT game id,title,hours_mode mode,enabled,official_draw_url url,COALESCE(calculation_rules,'') calculationRules,COALESCE(betting_rules,'') bettingRules,hours_zone zone,TIME_FORMAT(opens_local,IF(SECOND(opens_local),'%H:%i:%s','%H:%i')) opens,TIME_FORMAT(closes_local,IF(SECOND(closes_local),'%H:%i:%s','%H:%i')) closes FROM games ORDER BY game`,
   );
   const avatar = avatarIndex(id, member.preferences?.avatar);
   if (member.preferences) delete member.preferences.avatar;
@@ -58,10 +59,19 @@ export async function saveAvatar(pool, user, avatar) {
 
 /** 按账号校验并保存偏好。展示用退水不能改变服务端结算及代理费率。 */
 export async function preferences(pool, id, b) {
-  const { presets, gameOrder, rebates, rebate } = b;
-  const games = (await rows(pool, "SELECT title FROM games")).map(
-    (g) => g.title,
-  );
+  const { presets, rebates, rebate } = b;
+  let gameOrder = b.gameOrder;
+  // 会员排序只校验已有客户端入口的彩种。新增后台记录不能导致旧客户端无法保存偏好。
+  const games = (await rows(pool, "SELECT game,title FROM games"))
+    .filter((g) => playsFor(g.game))
+    .map((g) => g.title);
+  // 兼容升级前客户端提交的五个房间排序。
+  if (
+    Array.isArray(gameOrder) &&
+    games.includes("重庆时时彩") &&
+    !gameOrder.includes("重庆时时彩")
+  )
+    gameOrder = [...gameOrder, "重庆时时彩"];
   check(
     Array.isArray(gameOrder) &&
       gameOrder.length === games.length &&

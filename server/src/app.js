@@ -1,10 +1,27 @@
+import { tracePayment, paymentEvent, paymentError } from "./payment-log.js";
+import { channels, saveChannel } from "./payments.js";
 import { personalReport } from "./personal-report.js";
 import { parameters, saveParameter } from "./parameters.js";
-import { listFunds, requestFunds, reviewFunds } from "./funds.js";
+import {
+  listFunds,
+  receivePayment,
+  requestFunds,
+  reviewFunds,
+} from "./funds.js";
 import { saveGameRules } from "./game-rules.js";
-import { pcBook, setPcRule, submitPcOrder } from "./pc-order.js";
+import {
+  pcBook,
+  setPcRule,
+  setRuleLimits,
+  setRuleStatus,
+  submitPcOrder,
+} from "./pc-order.js";
 import { editDrawApis, queryDraw } from "./draw-api.js";
-import { lotteryStatus, requestRestart } from "./lottery-admin.js";
+import {
+  lotteryStatus,
+  requestRestart,
+  requestSettlement,
+} from "./lottery-admin.js";
 import { gameMonitor } from "./monitor.js";
 import { createServer } from "node:http";
 import { createLiveRooms } from "./live.js";
@@ -37,7 +54,13 @@ import {
   rows,
   transaction,
 } from "./core.js";
-import { operations, configure, adjustBalance } from "./operations.js";
+import {
+  accountAgeSql,
+  operations,
+  configure,
+  adjustBalance,
+  setMemberRoundLimit,
+} from "./operations.js";
 import { account, report } from "./orders.js";
 
 // 页面自动保活。这里只为已关闭、长期不再联系服务器的管理会话保留清理期限。
@@ -172,6 +195,41 @@ export function createApp(
     },
     express.json({ limit: "25mb" }),
   );
+  // 在解析表单前开始记录，格式错误和超限请求也能追踪。
+  app.post(
+    ["/api/requestFunds", "/api/pay/wutong/notify", "/api/pay/wutong/return"],
+    tracePayment,
+  );
+  // 第三方表单没有站内会话头。页面回跳只负责导航，入账仅由验签通知触发。
+  app.post(
+    "/api/pay/wutong/notify",
+    express.urlencoded({ extended: false, limit: "8kb", parameterLimit: 16 }),
+    async (req, res) => {
+      paymentEvent("异步通知", { fields: req.body }, req.body?.orderid);
+      const outcome = await receivePayment(pool, req.body);
+      paymentEvent(outcome === "duplicate" ? "重复通知" : "入账完成", {
+        ack: "OK",
+      });
+      res.type("text").send("OK");
+    },
+  );
+  // 回跳参数只记日志，格式错误也保持原来的导航行为，不能据此入账。
+  const parseReturn = express.urlencoded({
+    extended: false,
+    limit: "8kb",
+    parameterLimit: 16,
+  });
+  app.post("/api/pay/wutong/return", (req, res) => {
+    parseReturn(req, res, (error) => {
+      if (error) paymentError("回跳表单解析失败", error);
+      paymentEvent(
+        "页面回跳",
+        { status: 303, fields: req.body },
+        req.body?.orderid,
+      );
+      res.redirect(303, "/#/mobile/deposit?view=records");
+    });
+  });
   app.use(express.json({ limit: "1mb" }));
   app.use((req, res, next) => {
     res.set("Cache-Control", "no-store");
@@ -428,19 +486,20 @@ export function createApp(
         check(renewal.affectedRows === 1, "请重新登录", 401);
         return res.json({ login: user.login });
       }
-      // 只允许本机开发后台使用。状态轮询不延长管理员会话。
+      // 生产使用已认证的管理会话；开发仍限定本机。状态轮询不延长会话。
       if (op === "rooms" || op === "roomTest") {
         check(
           fixture &&
-            process.env.NODE_ENV === "development" &&
-            req.get("x-local-setup") === "allowed" &&
-            ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(
-              req.socket.remoteAddress,
-            ) &&
-            /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(
-              req.get("origin") || "",
-            ),
-          "仅限本机开发环境",
+            (production ||
+              (process.env.NODE_ENV === "development" &&
+                req.get("x-local-setup") === "allowed" &&
+                ["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(
+                  req.socket.remoteAddress,
+                ) &&
+                /^http:\/\/(localhost|127\.0\.0\.1):\d+$/.test(
+                  req.get("origin") || "",
+                ))),
+          "房间测试服务未启用或来源不允许",
           403,
         );
         const games = await rows(
@@ -462,20 +521,32 @@ export function createApp(
           }),
         });
       }
-      if (op === "pcBook") return res.json(await pcBook(pool, true));
+      if (op === "pcBook") return res.json(await pcBook(pool, true, b.game));
       if (op === "saveGameRules")
         return res.json(await saveGameRules(pool, user.id, b));
+      if (op === "setRuleStatus")
+        return res.json(await setRuleStatus(pool, user.id, b));
+      if (op === "setRuleLimits")
+        return res.json(await setRuleLimits(pool, user.id, b));
       if (op === "setPcRule")
         return res.json(await setPcRule(pool, user.id, b));
       if (op === "fundRequests")
         return res.json(await listFunds(pool, null, b));
+      if (op === "paymentChannels")
+        return res.json(await channels(pool, true, b.code));
+      if (op === "savePaymentChannel")
+        return res.json(await saveChannel(pool, user.id, b));
       if (op === "parameters") return res.json(await parameters(pool, b.key));
       if (op === "saveParameter")
         return res.json(await saveParameter(pool, user.id, b));
       if (op === "reviewFunds")
         return res.json(await reviewFunds(pool, user.id, b));
+      if (op === "setMemberRoundLimit")
+        return res.json(await setMemberRoundLimit(pool, user.id, b));
       if (op === "adjustBalance")
         return res.json(await adjustBalance(pool, user.id, b));
+      if (op === "manualSettlement")
+        return res.json(await requestSettlement(pool, now, user.id, b.orderId));
       if (op === "operations") return res.json(await operations(pool));
       if (op === "editDrawApis")
         return res.json(await editDrawApis(pool, b.game));
@@ -500,9 +571,12 @@ export function createApp(
         const agents = await rows(
           pool,
           `SELECT a.id,a.login,a.invite_code code,a.rate_bp rate,a.enabled,
+ ${accountAgeSql("a.created_at")} AS ageDays,
  (SELECT COUNT(*) FROM agent_members b WHERE b.agent_id=a.id) users FROM agents a ORDER BY a.id DESC`,
         );
-        res.json({ agents });
+        res.json({
+          agents: agents.map((a) => ({ ...a, ageDays: Number(a.ageDays) })),
+        });
         return;
       }
       if (["create", "update"].includes(op)) {
@@ -543,6 +617,7 @@ export function createApp(
           return res.json(await preferences(pool, user.id, b));
         return res.json(await room(pool, user, b, now, live));
       }
+      if (op === "paymentChannels") return res.json(await channels(pool));
       if (op === "requestFunds" || op === "fundRequests") {
         check(b.account === user.login, "登录账号已改变，请刷新页面", 409);
         return res.json(
@@ -568,7 +643,13 @@ export function createApp(
         });
         return;
       }
-      if (op === "pcBook") return res.json(await pcBook(pool));
+      if (op === "pcBook") {
+        const budget =
+          b.withBudget === true
+            ? { memberId: user.id, period: live.cycles.get(b.game)?.period }
+            : undefined;
+        return res.json(await pcBook(pool, false, b.game, budget));
+      }
       if (op === "submit")
         return res.json(await submitPcOrder(pool, user, b, live, now));
       if (["cancel", "settle", "task"].includes(op))
@@ -577,6 +658,7 @@ export function createApp(
     check(false, "无访问权限", 403);
   });
   app.use((err, req, res, next) => {
+    paymentError("请求失败", err);
     if (err.code === "ER_DUP_ENTRY")
       return res.status(409).json({ error: "账号已存在或请求重复" });
     if (!err.http) console.error("API request failed", err.code || err.name);

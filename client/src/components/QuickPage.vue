@@ -1,5 +1,6 @@
 <script setup lang="ts">
 /** 快译只生成预览，记录和追单只读。 */
+import TaskTable from "./TaskTable.vue";
 import { ref, computed, watch } from "vue";
 import { useRoute, useRouter } from "vue-router";
 import { store, type Order } from "../store";
@@ -209,31 +210,7 @@ function generate() {
       <p>每行依次输入玩法、号码和金额，多个号码用空格或逗号分隔。</p>
     </div>
     <div v-else class="panel-body">
-      <div class="table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>任务号</th>
-              <th>游戏</th>
-              <th>剩余期数</th>
-              <th>倍数</th>
-              <th>标签</th>
-              <th>状态</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="t in tasks" :key="t.id">
-              <td>{{ t.id }}</td>
-              <td>{{ t.game }}</td>
-              <td>{{ t.periods }}</td>
-              <td>{{ t.multiple }}</td>
-              <td>{{ t.tag }}</td>
-              <td>{{ t.status }}</td>
-            </tr>
-          </tbody>
-        </table>
-        <div v-if="!tasks.length" class="empty">没有追单任务</div>
-      </div>
+      <TaskTable :tasks="tasks" />
     </div>
   </section>
 </template>

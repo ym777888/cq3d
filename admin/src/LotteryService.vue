@@ -153,6 +153,14 @@ onBeforeUnmount(() => {
     <p v-else-if="service && !service.online && !starting" role="alert">
       未收到有效心跳，请在服务器检查开奖进程。
     </p>
+    <p
+      v-else-if="
+        service?.online && service.manualSettlement === false && !starting
+      "
+      role="alert"
+    >
+      当前开奖进程未声明支持手动结算，请更新并重启开奖服务。已排队的主单将自动处理，无需重复提交。
+    </p>
     <div class="cards">
       <section>
         <span>运行状态</span

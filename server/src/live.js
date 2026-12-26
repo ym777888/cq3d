@@ -56,6 +56,8 @@ export function createLiveRooms(pool, now, fixture) {
       if (r) void refreshRoom(g.title, r);
     },
     (changed) => {
+      // 开奖和最后一笔派奖可能分属不同快照，结算后再刷新在线房间的榜单。
+      advance();
       for (const ws of wss.clients)
         if (ws.user && changed.has(String(ws.user.id)))
           send(ws, '{"settled":true}');
@@ -142,6 +144,8 @@ export function createLiveRooms(pool, now, fixture) {
         return send(ws, JSON.stringify({ game: sub.game, reset: true }));
       ws.room = r;
       r.clients.add(ws);
+      // 首位订阅者的 HTTP 快照与 WebSocket 就绪之间可能恰好完成结算。
+      if (r.clients.size === 1) void refreshRoom(sub.game, r);
       for (const item of r.log) if (item.seq > sub.seq) send(ws, item.text);
       send(
         ws,
@@ -152,8 +156,12 @@ export function createLiveRooms(pool, now, fixture) {
           now: now(),
         }),
       );
-      // 本机订阅跟随管理员开关。绕开正式广播日志及正式事件序号。
-      if (local && fixture && process.env.NODE_ENV === "development") {
+      // 仅向已鉴权且完成正式订阅的会员推送模拟动态，不占用正式广播序号。
+      if (
+        fixture &&
+        (process.env.NODE_ENV === "production" ||
+          (local && process.env.NODE_ENV === "development"))
+      ) {
         ws.leaveTest = fixture.subscribe(r.code, (feed) =>
           send(ws, JSON.stringify({ game: sub.game, feed })),
         );

@@ -1,5 +1,11 @@
+import {
+  dayPlan,
+  plannedPeriod,
+  nextPeriod,
+  sourceFields,
+  sourceSignature,
+} from "./draw-plan.js";
 import { activeSources, drawGame, sourceUrl, timing } from "./draw-source.js";
-import { ids } from "./byw.js";
 export { pcSource } from "./draw-source.js";
 import { fetchLog } from "./lottery-admin.js";
 import { check, rows, transaction } from "./core.js";
@@ -24,25 +30,31 @@ function stamp(value) {
   return t;
 }
 
-/**
- * 宾果整日按 07:05 至 23:55 每五分钟一期核对。只识别完整连续的 203 期中
- * 单独迟发的一期，两侧均须正常。仅标记计划时刻，原始发布时间仍随号码保存。
- */
-function delayedBingo(list) {
-  if (list.length !== 203) return;
-  const midnight =
-    Math.floor((list[0].at + 28800000) / 86400000) * 86400000 - 28800000;
+/** 同日连续期号的整日响应只允许一条迟发，两侧均须正常。保留实际发布时间。 */
+function markDelayed(list, source) {
+  if (
+    !source.start ||
+    source.start >= source.end ||
+    !["Asia/Shanghai", "Asia/Taipei"].includes(source.zone)
+  )
+    return;
+  const plan = dayPlan(source);
+  if (
+    list.length !== plan.count ||
+    !plan.segments.every((s) => Number.isInteger(s.count))
+  )
+    return;
   let delayed;
   for (const [i, r] of list.entries()) {
     if (Number(r.period) !== Number(list[0].period) - i) return;
-    const planned = midnight + (23 * 60 + 55 - 5 * i) * 60000;
+    const planned = plannedPeriod(plan, r.at, list.length - i).draw;
     const delay = r.at - planned;
-    if (delay >= 0 && delay < 300000) continue;
+    if (delay >= 0 && delay < plan.step) continue;
     if (
       delayed ||
       !i ||
       i === list.length - 1 ||
-      delay < 300000 ||
+      delay < plan.step ||
       delay > 3600000
     )
       return;
@@ -52,14 +64,18 @@ function delayedBingo(list) {
 }
 
 /** 逐期验证结果。只有相邻期号和下一时刻相符时才预排下一期，不推算号码。 */
-export function parsePcFeed(data, now, date, game = "pc28") {
-  const { step, daily } = timing(game);
+export function parsePcFeed(data, now, date, source) {
+  const { step, daily } = timing(source);
+  const { type, game } = source;
+  const { digits = 3, numbering } = source.collection ?? {};
+  const digitPattern = new RegExp("^[0-9](,[0-9]){" + (digits - 1) + "}$");
+  const plan = numbering === "date3" ? dayPlan(source) : null;
   check(
-    !!ids[game] &&
-      String(data?.type) === ids[game] &&
+    !!type &&
+      String(data?.type) === type &&
       Array.isArray(data.data) &&
       data.data.length > 0 &&
-      data.data.length <= 500 &&
+      data.data.length <= 10000 &&
       Number(data.rows) === data.data.length &&
       !/试用|随机|测试|trial/i.test(String(data.message || "")),
     "开奖来源或彩种不符",
@@ -71,15 +87,26 @@ export function parsePcFeed(data, now, date, game = "pc28") {
       check(
         /^\d{6,12}$/.test(period) &&
           typeof r.opencode === "string" &&
-          /^\d,\d,\d$/.test(r.opencode) &&
+          digitPattern.test(r.opencode) &&
           at <= now &&
           (!date || bjDay(at) === date),
         "期次或号码无效",
       );
-      return { period, at, digits: r.opencode.replaceAll(",", "") };
+      const result = { period, at, digits: r.opencode.replaceAll(",", "") };
+      if (plan) {
+        const planned = plannedPeriod(plan, at, +period.slice(-3));
+        check(
+          planned.period === period &&
+            at >= planned.draw &&
+            at - planned.draw < step,
+          "日期期号和开奖时间不符",
+        );
+        result.planned = planned.draw;
+      }
+      return result;
     })
     .sort((a, b) => Number(b.period) - Number(a.period));
-  if (date && game === "bingo") delayedBingo(list);
+  if (date && !plan) markDelayed(list, source);
   for (let i = 1; i < list.length; i++) {
     const newer = list[i - 1],
       older = list[i];
@@ -101,17 +128,65 @@ export function parsePcFeed(data, now, date, game = "pc28") {
   if (date) return { list };
   const newest = list[0];
   const draw = stamp(data.nexttime);
+  if (plan) {
+    const next = nextPeriod(plan, newest.period);
+    // 休市与跨日均要求接口下一时刻精确匹配，异常时仅保留已开结果。
+    return {
+      list,
+      next:
+        draw > now &&
+        draw === next.draw &&
+        list.length >= 2 &&
+        nextPeriod(plan, list[1].period).period === newest.period
+          ? next
+          : null,
+    };
+  }
   const canada = drawGame(game) === "pc28";
   // 宾果隔夜重开，日彩可能休市。只认可接口给出的时间，跨年可能重编期号，禁止直接加一。
   const gap = draw - newest.at;
-  const intervalOk = canada
-    ? Math.abs(gap - step) <= 30000
-    : daily
-      ? gap >= 20 * 3600000 && gap <= 2 * step
-      : Math.abs(gap - step) <= 120000 ||
-        (gap > step && gap <= 8 * 3600000 && bjDay(draw) !== bjDay(newest.at));
+  // 连续期号跨休市时，供应商给出的下一开奖必须是恢复运营后完整一轮的末点。
+  let resumed = false;
+  if (source.collection?.breakStart) {
+    const schedule = dayPlan(source);
+    const [first, last] = schedule.segments;
+    const midnight =
+      Math.floor((newest.at + 28800000) / 86400000) * 86400000 - 28800000;
+    const end = midnight + first.end;
+    if (newest.at >= end && newest.at < end + step)
+      resumed = draw === midnight + last.start + step;
+    else if (
+      newest.at >= midnight + last.end &&
+      newest.at < midnight + last.end + step
+    )
+      resumed = draw === midnight + 86400000 + first.start + step;
+    else
+      resumed = schedule.segments.some(
+        (s) =>
+          draw > midnight + s.start &&
+          draw <= midnight + s.end &&
+          Math.abs(gap - step) <= Math.min(120000, step / 3),
+      );
+  }
+  const intervalOk = source.collection?.breakStart
+    ? resumed
+    : canada
+      ? Math.abs(gap - step) <= 30000
+      : daily
+        ? gap >= 20 * 3600000 && gap <= 2 * step
+        : Math.abs(gap - step) <= Math.min(120000, step / 3) ||
+          (gap > step &&
+            gap <= 8 * 3600000 &&
+            bjDay(draw) !== bjDay(newest.at));
   check(
-    now - newest.at < (canada ? 3600000 : daily ? 3 * step : 9 * 3600000),
+    now - newest.at <
+      (source.collection?.breakStart
+        ? 86400000
+        : canada
+          ? 3600000
+          : daily
+            ? 3 * step
+            : 9 * 3600000),
     "最新开奖已过期",
   );
   const next =
@@ -132,22 +207,49 @@ export function parsePcFeed(data, now, date, game = "pc28") {
 }
 
 /** 正式期号独立于历史 S 期。落库前重新检查启停及源配置，重复结果幂等，冲突整批回滚。 */
-export async function savePcFeed(pool, source, { list, next }, now) {
+export async function savePcFeed(pool, source, batch, now) {
+  // 多彩种并发补录相邻主键时可能竞争间隙锁。只在 MySQL 已回滚死锁事务后重试整批。
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await writeFeed(pool, source, batch, now);
+    } catch (error) {
+      if (error.code !== "ER_LOCK_DEADLOCK" || attempt >= 2) throw error;
+    }
+  }
+}
+
+/** 重试时重新加锁并读取最新配置及已发布结果。 */
+async function writeFeed(pool, source, { list, next }, now) {
   return transaction(pool, async (c) => {
     const game = source.game ?? "pc28",
       code = drawGame(game);
     const [g] = await rows(
       c,
-      "SELECT enabled,latest_draw_api,dated_draw_api,close_seconds FROM games WHERE game=? FOR UPDATE",
+      "SELECT " + sourceFields + " FROM games WHERE game=? FOR UPDATE",
       [game],
     );
     if (
       !g?.enabled ||
+      (source.cycleSeconds != null &&
+        sourceSignature(source) !== sourceSignature(g)) ||
       g.latest_draw_api !== source.latest_draw_api ||
       g.dated_draw_api !== source.dated_draw_api
     )
       return false;
-    const { step } = timing(game),
+    const type =
+      source.type ||
+      g.collection?.type ||
+      sourceUrl(g, "latest")?.searchParams.get("t");
+    check(
+      type &&
+        list.every(
+          (v) =>
+            /^\d+$/.test(v.digits) &&
+            v.digits.length === (g.collection?.digits ?? 3),
+        ),
+      "正式结果与采集配置不符",
+    );
+    const { step } = timing(g),
       lead = g.close_seconds * 1000;
     check(lead + 4000 < step, "封盘参数超出周期");
     const periods = list.map((r) => r.period);
@@ -171,7 +273,8 @@ export async function savePcFeed(pool, source, { list, next }, now) {
       );
       if (old?.digits) continue;
       // 供应商返回公布时间可能比计划开奖晚数秒。已排期的记录保留原开封盘时间。
-      const draw = r.planned ?? Math.round(r.at / 30000) * 30000;
+      const draw =
+        r.planned ?? (step < 30000 ? r.at : Math.round(r.at / 30000) * 30000);
       if (!old)
         adds.push([
           code,
@@ -186,7 +289,7 @@ export async function savePcFeed(pool, source, { list, next }, now) {
         code,
         r.period,
         r.digits,
-        "byw-" + ids[game],
+        "byw-" + type,
         r.period,
         new Date(r.at),
       ]);
@@ -201,6 +304,12 @@ export async function savePcFeed(pool, source, { list, next }, now) {
       await c.query(
         "UPDATE periods SET state='drawn' WHERE game=? AND period IN (?)",
         [code, updates],
+      );
+    // 已受理加拿大 3D 的排期随共享源一起结束，开奖结果只在 PC28 存一份。
+    if (code === "pc28" && updates.length)
+      await c.query(
+        "UPDATE periods SET state='drawn' WHERE game='ca3d' AND site_generated=0 AND state IN ('open','closed') AND period IN (?)",
+        [updates],
       );
     if (results.length)
       await c.query(
@@ -238,7 +347,7 @@ export function createPcFeed(pool, now, notify, stats = {}, read = readApi) {
     const { source: g } = job,
       game = g.game,
       code = drawGame(game),
-      { delay, step } = timing(game);
+      { delay, step } = timing(g);
     if (job.busy || now() < job.retry) return;
     job.busy = true;
     let log, error;
@@ -246,10 +355,12 @@ export function createPcFeed(pool, now, notify, stats = {}, read = readApi) {
       const [prior] = await rows(
         pool,
         "SELECT period FROM draw_results WHERE game=? AND source_code=? ORDER BY published_at DESC LIMIT 1",
-        [code, "byw-" + ids[game]],
+        [code, "byw-" + g.type],
       );
       const expected = prior
-        ? String(Number(prior.period) + 1).padStart(prior.period.length, "0")
+        ? g.collection?.numbering === "date3"
+          ? nextPeriod(dayPlan(g), prior.period).period
+          : String(Number(prior.period) + 1).padStart(prior.period.length, "0")
         : null;
       if (expected) {
         const [pending] = await rows(
@@ -270,7 +381,7 @@ export function createPcFeed(pool, now, notify, stats = {}, read = readApi) {
       log = fetchLog(pool, now, "latest", null, expected);
       const body = await read(sourceUrl(g, "latest"));
       log.parsing();
-      const batch = parsePcFeed(JSON.parse(body), now(), undefined, game);
+      const batch = parsePcFeed(JSON.parse(body), now(), undefined, g);
       log.parsed(batch.list);
       const waiting =
         expected && Number(batch.list[0].period) < Number(expected);
@@ -288,7 +399,7 @@ export function createPcFeed(pool, now, notify, stats = {}, read = readApi) {
         jobs.includes(job) &&
         (await savePcFeed(pool, g, batch, now()));
       log.done(saved);
-      job.retry = now() + delay;
+      job.retry = now() + Math.max(delay, 1000);
       if (!saved) return;
       job.failures = 0;
       if (batch.next) job.retry = batch.next.draw + delay;
@@ -300,7 +411,11 @@ export function createPcFeed(pool, now, notify, stats = {}, read = readApi) {
     } catch (e) {
       error = e;
       job.retry =
-        now() + Math.min(300000, delay * 2 ** Math.min(5, job.failures++));
+        now() +
+        Math.min(
+          300000,
+          Math.max(delay, 1000) * 2 ** Math.min(5, job.failures++),
+        );
       if (job.failures === 1)
         console.warn("正式开奖同步未完成，将自动重试", game);
     } finally {
@@ -321,8 +436,7 @@ export function createPcFeed(pool, now, notify, stats = {}, read = readApi) {
             jobs.find(
               (j) =>
                 j.source.game === source.game &&
-                j.source.latest_draw_api === source.latest_draw_api &&
-                j.source.dated_draw_api === source.dated_draw_api,
+                sourceSignature(j.source) === sourceSignature(source),
             ) ?? { source, failures: 0, retry: 0 },
         );
         refreshAt = now() + 60000;

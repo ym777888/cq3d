@@ -7,9 +7,9 @@ import {
   store,
   clock,
   orderGroups,
+  orderOdds,
   type Order,
 } from "../store";
-import { syncMember } from "../session";
 const props = defineProps<{ settled: boolean }>(),
   emit = defineEmits<{ notice: [text: string]; detail: [order: Order] }>(),
   route = useRoute(),
@@ -52,16 +52,6 @@ const estimate = computed(() =>
 );
 const amount = computed(() => rows.value.reduce((s, o) => s + o.amount, 0)),
   prize = computed(() => rows.value.reduce((s, o) => s + o.prize, 0));
-const summary = computed(() =>
-  availableGames.value.map((g) => {
-    const items = rows.value.filter((o) => o.game === g);
-    return {
-      game: g,
-      count: items.length,
-      amount: items.reduce((s, o) => s + o.amount, 0),
-    };
-  }),
-);
 watch([() => route.fullPath, () => props.settled], () => {
   page.value = 1;
   game.value = String(route.query.game || "全部");
@@ -77,7 +67,7 @@ function details(o: Order) {
     query: {
       ...route.query,
       date: date.value,
-      game: game.value,
+      game: game.value === "全部" ? undefined : game.value,
       search: query.value,
       status: status.value,
       view: "detail",
@@ -94,7 +84,7 @@ function switchView(v: string) {
       view: v === "详单" ? "detail" : "main",
       master: undefined,
       date: date.value,
-      game: game.value,
+      game: game.value === "全部" ? undefined : game.value,
       search: query.value,
       status: status.value,
     },
@@ -118,170 +108,147 @@ function reset() {
 }
 </script>
 <template>
-  <div class="reference-orders">
-    <aside class="order-statistics">
-      <h3>{{ settled ? "已结统计" : "未结统计" }}</h3>
+  <section class="panel">
+    <div class="subtabs">
       <button
-        v-for="s in summary"
-        :class="{ active: game === s.game }"
-        @click="game = s.game"
+        v-for="t in ['主单', '详单']"
+        :class="{ active: view === t }"
+        @click="switchView(t)"
       >
-        <span>{{ s.game }}</span
-        ><b>{{ s.count }}笔</b><strong>{{ s.amount.toFixed(2) }}</strong>
+        {{ settled ? "已结" : "未结" }}{{ t }}
       </button>
-      <div class="order-stat-total">
-        合计 <strong>{{ amount.toFixed(2) }}</strong
-        ><small>{{ rows.length }} 笔</small>
-      </div>
-    </aside>
-    <section class="panel">
-      <div class="subtabs">
-        <button
-          v-for="t in ['主单', '详单']"
-          :class="{ active: view === t }"
-          @click="switchView(t)"
-        >
-          {{ settled ? "已结" : "未结" }}{{ t }}
+    </div>
+    <div class="reference-filter">
+      <span v-if="game !== '全部'">当前彩种：{{ game }}</span>
+      <label
+        >{{ settled ? "完成日期" : "下注日期"
+        }}<input type="date" v-model="date" /></label
+      ><label v-if="settled"
+        >状态<select v-model="status">
+          <option>全部</option>
+          <option>已中奖</option>
+          <option>未中奖</option>
+          <option>已撤销</option>
+        </select></label
+      ><label
+        >查询<input v-model="query" placeholder="单号、内容、标签" /></label
+      ><button class="primary" @click="page = 1">查询</button
+      ><button class="secondary" @click="reset">重置</button>
+    </div>
+    <div v-if="route.query.master" class="drilldown-bar">
+      主单 M{{ String(route.query.master).slice(0, 10) }}
+      <button @click="switchView('主单')">返回主单</button>
+    </div>
+    <div class="table-scroll">
+      <table>
+        <thead>
+          <tr>
+            <th>{{ view === "主单" ? "主单号" : "注单号" }} / 下注时间</th>
+            <th>游戏 / 期次</th>
+            <th>投注内容</th>
+            <th>{{ view === "主单" ? "笔数/金额" : "金额 / 赔率" }}</th>
+            <template v-if="settled"
+              ><th>中笔/中额</th>
+              <th>退水</th>
+              <th>结果</th></template
+            >
+            <th>状态</th>
+            <th>{{ settled ? "备注" : "标签" }}</th>
+            <th>操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="o in current" :key="o.id">
+            <td>
+              <button
+                class="table-link"
+                @click="view === '主单' ? details(o) : emit('detail', o)"
+              >
+                {{
+                  view === "主单" ? "M" + (o.batch || o.id).slice(0, 10) : o.id
+                }}</button><small>{{ o.time }}</small>
+            </td>
+            <td>
+              {{ o.game }}<small>{{ o.period }}期</small>
+            </td>
+            <td>{{ o.content }}</td>
+            <td v-if="view === '主单'">
+              {{ o.count }} / {{ o.amount.toFixed(2) }}
+            </td>
+            <td v-else>{{ o.amount.toFixed(2) }} / {{ orderOdds(o) }}</td>
+            <template v-if="settled"
+              ><td>{{ o.wins }} / {{ o.prize.toFixed(2) }}</td>
+              <td>{{ o.estimate.toFixed(2) }}</td>
+              <td :class="o.prize - o.valid >= 0 ? 'positive' : 'negative'">
+                {{ (o.prize - o.valid).toFixed(2) }}
+              </td></template
+            >
+            <td>
+              <span
+                class="badge"
+                :class="{
+                  success: o.label === '已中奖',
+                  neutral: o.label === '已撤销',
+                }"
+                >{{ o.label }}</span
+              >
+            </td>
+            <td>{{ o.tag || "—" }}</td>
+            <td>
+              <button
+                class="text-button"
+                v-if="o.count === 1"
+                @click="emit('detail', o)"
+              >
+                详情</button
+              ><button
+                v-if="view === '主单'"
+                class="text-button"
+                @click="details(o)"
+              >
+                详单
+              </button>
+            </td>
+          </tr>
+          <tr v-if="current.length" class="total-row">
+            <td>本次查询合计</td>
+            <td>{{ rows.length }}笔</td>
+            <td></td>
+            <td>{{ amount.toFixed(2) }}</td>
+            <template v-if="settled"
+              ><td>{{ prize.toFixed(2) }}</td>
+              <td>{{ estimate.toFixed(2) }}</td>
+              <td>
+                {{
+                  (
+                    prize -
+                    rows
+                      .filter((o) => o.status !== "已撤销")
+                      .reduce((s, o) => s + o.amount, 0)
+                  ).toFixed(2)
+                }}
+              </td></template
+            >
+            <td colspan="3"></td>
+          </tr>
+        </tbody>
+      </table>
+      <div v-if="!current.length" class="empty">
+        没有符合条件的记录<button class="text-button" @click="reset">
+          清除筛选
         </button>
       </div>
-      <div class="reference-filter">
-        <label
-          >游戏<select v-model="game" aria-label="选择游戏">
-            <option>全部</option>
-            <option v-for="g in availableGames" :key="g">{{ g }}</option>
-          </select></label
-        ><label
-          >{{ settled ? "完成日期" : "下注日期"
-          }}<input type="date" v-model="date" /></label
-        ><label v-if="settled"
-          >状态<select v-model="status">
-            <option>全部</option>
-            <option>已中奖</option>
-            <option>未中奖</option>
-            <option>已撤销</option>
-          </select></label
-        ><label
-          >查询<input v-model="query" placeholder="单号、内容、标签" /></label
-        ><button class="primary" @click="page = 1">查询</button
-        ><button class="secondary" @click="reset">重置</button>
-      </div>
-      <div v-if="route.query.master" class="drilldown-bar">
-        主单 M{{ String(route.query.master).slice(0, 10) }}
-        <button @click="switchView('主单')">返回主单</button>
-      </div>
-      <div class="table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>{{ view === "主单" ? "主单号" : "注单号" }} / 下注时间</th>
-              <th>游戏 / 期次</th>
-              <th>投注内容</th>
-              <th>{{ view === "主单" ? "笔数/金额" : "金额 / 赔率" }}</th>
-              <template v-if="settled"
-                ><th>中笔/中额</th>
-                <th>退水</th>
-                <th>结果</th></template
-              >
-              <th>状态</th>
-              <th>{{ settled ? "备注" : "标签" }}</th>
-              <th>操作</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="o in current" :key="o.id">
-              <td>
-                <button
-                  class="table-link"
-                  @click="view === '主单' ? details(o) : emit('detail', o)"
-                >
-                  {{
-                    view === "主单"
-                      ? "M" + (o.batch || o.id).slice(0, 10)
-                      : o.id
-                  }}</button
-                ><small>{{ o.time }}</small>
-              </td>
-              <td>
-                {{ o.game }}<small>{{ o.period }}期</small>
-              </td>
-              <td>{{ o.content }}</td>
-              <td>{{ o.count }} / {{ o.amount.toFixed(2) }}</td>
-              <template v-if="settled"
-                ><td>{{ o.wins }} / {{ o.prize.toFixed(2) }}</td>
-                <td>{{ o.estimate.toFixed(2) }}</td>
-                <td :class="o.prize - o.valid >= 0 ? 'positive' : 'negative'">
-                  {{
-                    (o.status === "已撤销" ? 0 : o.prize - o.valid).toFixed(2)
-                  }}
-                </td></template
-              >
-              <td>
-                <span
-                  class="badge"
-                  :class="{
-                    success: o.status === '已中奖',
-                    neutral: o.status === '已撤销',
-                  }"
-                  >{{ o.label }}</span
-                >
-              </td>
-              <td>{{ o.tag || "—" }}</td>
-              <td>
-                <button
-                  class="text-button"
-                  v-if="o.count === 1"
-                  @click="emit('detail', o)"
-                >
-                  详情</button
-                ><button
-                  v-if="view === '主单'"
-                  class="text-button"
-                  @click="details(o)"
-                >
-                  详单
-                </button>
-              </td>
-            </tr>
-            <tr v-if="current.length" class="total-row">
-              <td>本次查询合计</td>
-              <td>{{ rows.length }}笔</td>
-              <td></td>
-              <td>{{ amount.toFixed(2) }}</td>
-              <template v-if="settled"
-                ><td>{{ prize.toFixed(2) }}</td>
-                <td>{{ estimate.toFixed(2) }}</td>
-                <td>
-                  {{
-                    (
-                      prize -
-                      rows
-                        .filter((o) => o.status !== "已撤销")
-                        .reduce((s, o) => s + o.amount, 0)
-                    ).toFixed(2)
-                  }}
-                </td></template
-              >
-              <td colspan="3"></td>
-            </tr>
-          </tbody>
-        </table>
-        <div v-if="!current.length" class="empty">
-          没有符合条件的记录<button class="text-button" @click="reset">
-            清除筛选
-          </button>
-        </div>
-      </div>
-      <div class="pagination">
-        <select v-model.number="size">
-          <option :value="20">20条/页</option>
-          <option :value="50">50条/页</option></select
-        ><span>共 {{ grouped.length }} 条</span
-        ><button :disabled="page <= 1" @click="page--">上一页</button
-        ><b>{{ page }} / {{ Math.max(1, Math.ceil(grouped.length / size)) }}</b
-        ><button :disabled="page * size >= grouped.length" @click="page++">
-          下一页
-        </button>
-      </div>
-    </section>
-  </div>
+    </div>
+    <div class="pagination">
+      <select v-model.number="size">
+        <option :value="20">20条/页</option>
+        <option :value="50">50条/页</option></select
+      ><span>共 {{ grouped.length }} 条</span
+      ><button :disabled="page <= 1" @click="page--">上一页</button
+      ><b>{{ page }} / {{ Math.max(1, Math.ceil(grouped.length / size)) }}</b
+      ><button :disabled="page * size >= grouped.length" @click="page++">
+        下一页
+      </button>
+    </div>
+  </section>
 </template>

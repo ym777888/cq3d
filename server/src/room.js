@@ -76,6 +76,28 @@ async function roomBets(pool, code, periods) {
   }));
 }
 
+/** 只读取本彩种本期正式单。待结算组排在前面，防止截取前十后漏掉仍在派奖的会员。 */
+export async function roomWinners(pool, code, period) {
+  const result = await rows(
+    pool,
+    `
+    SELECT m.login, MAX(o.prize) prize, MAX(o.state='pending') waiting
+    FROM order_batches b JOIN orders o ON o.batch_id=b.id AND o.game=b.game
+    JOIN members m ON m.id=b.member_id
+    WHERE b.game=? AND b.period=? AND o.state<>'cancelled'
+    GROUP BY b.member_id,m.login
+    HAVING waiting=1 OR prize>0
+    ORDER BY waiting DESC,prize DESC,b.member_id LIMIT 10`,
+    [code, period],
+  );
+  // null 表示等待，空数组才代表整期无人中奖。金额保留 DECIMAL 原文。
+  if (Number(result[0]?.waiting)) return null;
+  return result.map(({ login, prize }) => ({
+    name: "***" + login.slice(Math.max(1, login.length - 3)),
+    prize: String(prize),
+  }));
+}
+
 /** 快照与推送共用同一时间线，跨期保留最近三次开奖、开封盘及正式注单。 */
 export async function roomHistory(pool, code, cycle, now = Date.now()) {
   // DATETIME 按连接的 UTC 约定直接读为 Date，避免 UNIX_TIMESTAMP 按 MySQL 本地时区重复换算。
@@ -103,6 +125,13 @@ export async function roomHistory(pool, code, cycle, now = Date.now()) {
       ...(stop ? [stop] : []),
     ];
   };
+  const latest = list[0];
+  const awards = latest
+    ? {
+        period: latest.period,
+        winners: await roomWinners(pool, code, latest.period),
+      }
+    : null;
   const history = list.reverse().flatMap((r) => [
     ...periodMessages({
       period: r.period,
@@ -127,6 +156,7 @@ export async function roomHistory(pool, code, cycle, now = Date.now()) {
     deadline: cycle.deadline,
     closes: cycle.closes ?? null,
     draw: cycle.draw ?? null,
+    awards,
     messages: history,
   };
 }

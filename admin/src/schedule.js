@@ -9,6 +9,22 @@ const keno = {
   note: "每期 3 分 30 秒，常规日 402 期。北京时间夏令时 19:33 至次日 18:56:30 开奖，冬令时 20:33 至次日 19:56:30 开奖。",
 };
 export const schedules = {
+  重庆时时彩: {
+    source: "博易网 t=4",
+    zone: "Asia/Shanghai",
+    start: "00:10",
+    end: "23:50",
+    cycle: 1200,
+    collection: {
+      digits: 5,
+      delay: 5,
+      numbering: "date3",
+      breakStart: "03:10",
+      breakEnd: "07:10",
+    },
+    seconds: 30,
+    note: "每日 59 期，每 20 分钟一期。001–009 期 00:30 至 03:10 开奖，010–059 期 07:30 至 23:50 开奖。03:10 至 07:10 休市，期号为年月日加三位序号。",
+  },
   加拿大PC28: keno,
   "加拿大28(3D)": keno,
   "宾果28(3D)": {
@@ -53,6 +69,10 @@ export const modes = {
 };
 /** 跟随模式每次使用内置规则值，防止旧缓存锁死旧版日程。 */
 export function scheduleFor(game, mode = "reference") {
+  if (!Object.hasOwn(schedules, game)) {
+    if (mode === "reference") throw Error("该彩种暂无内置时段，请选择自定义");
+    return { mode, start: "", end: "", zone: "Asia/Shanghai" };
+  }
   const { start, end, zone } = schedules[game];
   return { mode, start, end, zone };
 }
@@ -126,6 +146,11 @@ export function operatingState(row, now) {
     ((date >= "2026-02-14" && date <= "2026-02-23") ||
       (date >= "2026-10-01" && date <= "2026-10-04"))
   )
+    return "休市";
+  const rest =
+    row.collection ??
+    (mode === "reference" ? schedules[row.game]?.collection : null);
+  if (rest?.breakStart && time >= rest.breakStart && time < rest.breakEnd)
     return "休市";
   if (start === end) {
     const [h, m] = start.split(":").map(Number);

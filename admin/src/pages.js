@@ -23,7 +23,7 @@ export const pages = {
   members: [
     "会员管理",
     User,
-    "member balance pending paused today rebate api status",
+    "member agentLogin ageDays balance roundLimit pending paused today totalNet rebate api status",
     "rebate api",
     ["正常", "冻结"],
   ],
@@ -42,6 +42,7 @@ export const pages = {
     "",
     ["进行中", "已停押"],
   ],
+  payments: ["支付通道管理", Connection],
   funds: ["充提审核", Wallet],
   ledger: [
     "账变明细",
@@ -52,12 +53,12 @@ export const pages = {
   games: [
     "彩种管理",
     Collection,
-    "game category phase schedule cycleSeconds seconds officialDrawUrl status",
+    "game phase schedule cycleSeconds seconds officialDrawUrl status",
     "schedule cycleSeconds seconds officialDrawUrl latestDrawApi datedDrawApi",
     ["启用", "停用"],
   ],
   parameters: ["参数配置", Operation],
-  ...(import.meta.env.DEV ? { rooms: ["房间管理", ChatDotRound] } : {}),
+  rooms: ["房间管理", ChatDotRound],
   rules: [
     "玩法配置",
     Setting,
@@ -90,9 +91,13 @@ export const pages = {
 };
 export const labels = {
   member: "会员账号",
+  agentLogin: "所属代理",
+  ageDays: "账号时长",
   paused: "停押任务",
   today: "今日输赢",
+  totalNet: "总输赢",
   balance: "可用额度",
+  roundLimit: "每轮限注",
   pending: "未结金额",
   net: "会员输赢",
   rebate: "退水 (%)",
@@ -113,7 +118,6 @@ export const labels = {
   fundId: "充提申请号",
   priorBalance: "变动前余额",
   count: "有效注数",
-  category: "类型",
   officialDrawUrl: "官方开奖查询网址",
   latestDrawApi: "开奖结果 · 最新查询接口",
   datedDrawApi: "开奖结果 · 日期查询接口",

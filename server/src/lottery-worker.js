@@ -1,4 +1,5 @@
 import { setTimeout as wait } from "node:timers/promises";
+import { bindGames } from "./play-registry.js";
 import { database, rows } from "./core.js";
 import { startLottery } from "./lottery-runtime.js";
 
@@ -17,7 +18,8 @@ try {
         pool,
         "SELECT MAX(version_no) version FROM schema_versions",
       );
-      if (!(schema.version >= 20)) throw Error("请先完成数据库迁移");
+      if (!(schema.version >= 28)) throw Error("请先完成数据库迁移");
+      await bindGames(pool);
       const worker = await startLottery(pool);
       started = true;
       console.log("CQ3D 开奖服务已启动");

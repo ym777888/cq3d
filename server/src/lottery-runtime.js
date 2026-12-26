@@ -3,7 +3,7 @@ import { rows } from "./core.js";
 import { createCycles } from "./game-cycle.js";
 import { createPcFeed } from "./pc28-feed.js";
 import { createHistoryJob } from "./draw-history.js";
-import { settlePcOrders } from "./pc-settlement.js";
+import { settleManual, settlePcOrders } from "./pc-settlement.js";
 
 const lock = "CONCAT('cq3d:lottery:',DATABASE())";
 const unavailable = Object.freeze({
@@ -14,7 +14,7 @@ const unavailable = Object.freeze({
 });
 
 /** 独占连接持有数据库级命名锁。失去连接立即停止发布，禁止两个进程同时拉取。 */
-export async function startLottery(pool, now = Date.now) {
+export async function startLottery(pool, now = Date.now, autoTick = true) {
   const owner = await pool.getConnection();
   const [claim] = await rows(
     owner,
@@ -44,14 +44,16 @@ export async function startLottery(pool, now = Date.now) {
     serial = 0,
     draws = {},
     nextSettle = 0;
-  /** 只传递已提交批次的会员编号供 API 定向刷新，快照不包含凭据和订单详情。 */
+  /** 自动和手动派彩使用相同的会员刷新通知。 */
+  function notifySettlement(ids) {
+    changes.push({ serial: ++serial, ids: [...ids], at: now() });
+    if (changes.length > 32) changes.shift();
+  }
+  /** 定时补扫已开奖的未结批次。 */
   function settle() {
     if (stopped || settling) return;
     nextSettle = now() + 15000;
-    settling = settlePcOrders(pool, (ids) => {
-      changes.push({ serial: ++serial, ids: [...ids], at: now() });
-      if (changes.length > 32) changes.shift();
-    })
+    settling = settlePcOrders(pool, notifySettlement)
       .catch(() => console.error("结算扫描失败"))
       .finally(() => {
         settling = null;
@@ -60,7 +62,7 @@ export async function startLottery(pool, now = Date.now) {
   function afterDraws(code) {
     draws[code] = (draws[code] || 0) + 1;
     stats.last = now();
-    if (code === "pc28") settle();
+    settle();
   }
   const feed = createPcFeed(pool, now, afterDraws, stats);
   const history = createHistoryJob(pool, now, afterDraws, undefined, stats);
@@ -72,7 +74,7 @@ export async function startLottery(pool, now = Date.now) {
   async function publish() {
     const [config] = await rows(
       owner,
-      "SELECT revision,restart_target,restart_at, IS_USED_LOCK(" +
+      "SELECT revision,restart_target,restart_at,(SELECT id FROM manual_settlements WHERE state='pending' ORDER BY id LIMIT 1) manualId, IS_USED_LOCK(" +
         lock +
         ")=CONNECTION_ID() held FROM lottery_runtime WHERE id=1",
     );
@@ -100,6 +102,14 @@ export async function startLottery(pool, now = Date.now) {
     }
     run(feed);
     run(history);
+    // 独立执行，避免大批次等待钱包锁时阻塞心跳或重复拉取同一请求。
+    if (config.manualId && !settling) {
+      settling = settleManual(pool, config.manualId, notifySettlement)
+        .catch(() => console.error("手动结算请求处理失败", config.manualId))
+        .finally(() => {
+          settling = null;
+        });
+    }
     if (now() >= nextSettle) settle();
     try {
       await cycles.tick();
@@ -109,6 +119,8 @@ export async function startLottery(pool, now = Date.now) {
     if (stopped) return;
     while (changes.length && now() - changes[0].at > 30000) changes.shift();
     const snapshot = {
+      // 旧进程也有正常心跳，只有实际轮询持久请求的进程才能声明手动结算能力。
+      manualSettlement: true,
       instance,
       started,
       revision,
@@ -161,14 +173,16 @@ export async function startLottery(pool, now = Date.now) {
     await close();
     throw error;
   }
-  timer = setInterval(
-    () =>
-      tick()?.catch(() => {
-        console.error("开奖心跳写入失败");
-        void close();
-      }),
-    1000,
-  );
+  // 隔离测试使用手动时钟，避免真实定时器与模拟跳期交错发布。
+  if (autoTick)
+    timer = setInterval(
+      () =>
+        tick()?.catch(() => {
+          console.error("开奖心跳写入失败");
+          void close();
+        }),
+      1000,
+    );
   return {
     tick,
     close,
@@ -261,7 +275,7 @@ export function lotteryReader(pool, now, changed, settled, refresh) {
       connection,
       "SELECT IS_USED_LOCK(" +
         lock +
-        ") holder FROM lottery_runtime WHERE id=1 AND owner_id=? AND revision=? FOR SHARE",
+        ") holder FROM lottery_runtime WHERE id=1 AND owner_id=? AND revision=? LOCK IN SHARE MODE",
       [owner ?? null, snapshot?.revision ?? null],
     );
     return valid?.holder && String(valid.holder) === String(owner)

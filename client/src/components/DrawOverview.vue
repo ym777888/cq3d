@@ -15,6 +15,7 @@ const badges: Record<string, [string, string, string]> = {
   "加拿大28(3D)": ["加拿大", "28", "#e9700a"],
   "宾果28(3D)": ["宾果", "28", "#416ac9"],
   福彩3D: ["福彩", "3D", "#d83168"],
+  重庆时时彩: ["重庆", "时时彩", "#bd1800"],
   体彩排列3: ["体彩", "排列3", "#148977"],
 };
 const latest = computed(() =>
@@ -72,8 +73,7 @@ onUnmounted(() => {
     </button>
     <template v-if="game">
       <div class="recent-heading">
-        <strong>{{ game }}</strong
-        ><span>最近 {{ recentLimit }} 期</span>
+        <strong>{{ game }}</strong><span>最近 {{ recentLimit }} 期</span>
       </div>
       <div v-for="draw in recent" :key="draw.period" class="recent-row">
         <div>

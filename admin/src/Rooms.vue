@@ -47,6 +47,12 @@ onUnmounted(() => {
       <h2>房间管理</h2>
       <el-button :disabled="!!busy" @click="refresh()">刷新</el-button>
     </div>
+    <el-alert
+      title="测试成员头像右下角有烧瓶图标。测试动态不产生注单，不参与结算。"
+      type="info"
+      :closable="false"
+      show-icon
+    />
     <p v-if="error" role="alert">{{ error }}</p>
     <el-table :data="rooms" empty-text="暂无房间">
       <el-table-column label="彩种房间" prop="title" min-width="160" />

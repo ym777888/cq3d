@@ -1,6 +1,6 @@
 import {
   historyStart,
-  missingDates,
+  missingDates as missingBySource,
   pageRows,
   verifyPage,
   pruneDraws,
@@ -16,11 +16,31 @@ import { sealApi } from "../src/draw-api.js";
 import {
   createPcFeed,
   pcSource,
-  parsePcFeed,
+  parsePcFeed as parseBySource,
   savePcFeed,
 } from "../src/pc28-feed.js";
 import { createCycles } from "../src/game-cycle.js";
-import { roomHistory } from "../src/room.js";
+import { records } from "../src/orders.js";
+import { roomHistory, roomWinners } from "../src/room.js";
+// 独立解析测试显式提供数据库中保存的协议参数。
+const sources = {
+  pc28: { game: "pc28", type: "130", cycleSeconds: 210 },
+  bingo: {
+    game: "bingo",
+    type: "136",
+    cycleSeconds: 300,
+    start: "07:00",
+    end: "23:55",
+    zone: "Asia/Taipei",
+    collection: { digits: 3 },
+  },
+  fc3d: { game: "fc3d", type: "21", cycleSeconds: 86400 },
+  pl3: { game: "pl3", type: "25", cycleSeconds: 86400 },
+};
+const missingDates = (records, now, code = "pc28") =>
+  missingBySource(records, now, sources[code]);
+const parsePcFeed = (data, now, date, code = "pc28") =>
+  parseBySource(data, now, date, sources[code]);
 const data = {
   rows: 2,
   type: "130",
@@ -248,7 +268,13 @@ test("正式期号幂等落库，房间历史、封盘、等待及停用隔离",
   const later = at + 15 * 86400000;
   const pruned = await pruneDraws(pool, later);
   assert.equal(pruned.results, 2);
+  assert.equal(await roomWinners(pool, "pc28", current.period), null);
   await verifySettlement(pool, memberId);
+  assert.deepEqual(await roomWinners(pool, "pc28", current.period), [
+    { name: "***est", prize: "19.95" },
+  ]);
+  assert.deepEqual(await roomWinners(pool, "ca3d", current.period), []);
+  await verifyWinnerRanking(pool, current.period);
   assert.equal((await pruneDraws(pool, later)).results, 1);
   const [[linked]] = await pool.query(
     "SELECT COUNT(*) n FROM periods WHERE game='pc28' AND period=?",
@@ -468,7 +494,30 @@ async function verifyOrders(pool, cycles, current, close) {
     requestKey: randomBytes(16).toString("hex"),
     items: [first],
   };
+  // 聊天版已下注 30.50 元，点击版再下 10.50 元，精确到分核对跨入口累计。
+  await pool.query(
+    "UPDATE global_parameters SET param_value='40.99' WHERE param_key='bet.round'",
+  );
+  await assert.rejects(submit(click), /已达到每轮最大限注 40.99.*30.50.*10.50/);
+  const remaining = async () =>
+    (
+      await pcBook(pool, false, "pc28", {
+        memberId: id,
+        period: current.period,
+      })
+    ).remainingCents;
+  assert.equal(await remaining(), 1049);
+  // 会员覆盖值可超过全局，历史下注继续占用额度。
+  await pool.query("UPDATE members SET round_limit=41 WHERE id=?", [id]);
+  assert.equal(await remaining(), 1050);
   assert.equal((await submit(click)).balance, 59);
+  assert.equal(await remaining(), 0);
+  await pool.query("UPDATE members SET round_limit=NULL WHERE id=?", [id]);
+  assert.equal(await remaining(), 0);
+  assert.equal((await submit(click)).balance, 59);
+  await pool.query(
+    "UPDATE global_parameters SET param_value='' WHERE param_key='bet.round'",
+  );
   await setPcRule(pool, op, { ...config, enabled: false });
   await assert.rejects(
     submit({ ...click, requestKey: randomBytes(16).toString("hex") }),
@@ -499,11 +548,58 @@ async function verifyOrders(pool, cycles, current, close) {
   return id;
 }
 
+/** 用回滚事务验证去重在截取前十之前执行，且待结算的小额注单也会阻止提前播报。 */
+async function verifyWinnerRanking(pool, period) {
+  const c = await pool.getConnection();
+  try {
+    await c.beginTransaction();
+    for (let i = 1; i <= 12; i++) {
+      const [{ insertId: member }] = await c.query(
+        "INSERT INTO members(login,password_hash) VALUES(?, 'x')",
+        ["rank" + String(i).padStart(3, "0")],
+      );
+      const [{ insertId: batch }] = await c.query(
+        "INSERT INTO order_batches(member_id,request_key,game,period,source) VALUES(?,UUID(),'pc28',?,'selection')",
+        [member, period],
+      );
+      for (const value of [i * 100, i * 100 - 1])
+        await c.query(
+          "INSERT INTO orders(batch_id,game,play,option_key,selection,odds_snapshot,rebate_snapshot,amount,state,prize,finished_at) VALUES(?,'pc28','主势盘','大',JSON_ARRAY(),1,0,?,'settled',?,UTC_TIMESTAMP())",
+          [batch, value, value],
+        );
+    }
+    assert.deepEqual(
+      await roomWinners(c, "pc28", period),
+      Array.from({ length: 10 }, (_, i) => ({
+        name: "***" + String(12 - i).padStart(3, "0"),
+        prize: ((12 - i) * 100).toFixed(2),
+      })),
+    );
+    await c.query(
+      "UPDATE orders SET state='pending',prize=0,finished_at=NULL WHERE game='pc28' AND prize=99 AND batch_id IN (SELECT id FROM order_batches WHERE game='pc28' AND period=?)",
+      [period],
+    );
+    assert.equal(await roomWinners(c, "pc28", period), null);
+  } finally {
+    await c.rollback();
+    c.release();
+  }
+}
+
 /** 在正式下单的隔离数据上模拟并发结算与重复扫描。 */
 async function verifySettlement(pool, id) {
   await pool.query(
     "UPDATE play_rules SET odds=12 WHERE game='pc28' AND option_key='大'",
   );
+  // 调价后仍按每笔原始金额及成交赔率回显，聊天多选与点击版单注共用查询。
+  const prices = async () =>
+    (await records(pool, id)).orders.map((o) => [o.amount, o.odds]);
+  const expected = [
+    [10.5, "1.9000"],
+    [20, "13.5000"],
+    [10.5, "1.9000"],
+  ];
+  assert.deepEqual(await prices(), expected);
   // 模拟钱包写入故障，验证已更新的订单和已插入的派奖流水也会回滚。
   await pool.query(
     "CREATE TRIGGER fail_wallet BEFORE UPDATE ON wallets FOR EACH ROW SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='test failure'",
@@ -535,6 +631,7 @@ async function verifySettlement(pool, id) {
     2,
   );
   assert.ok(changed.includes(String(id)));
+  assert.deepEqual(await prices(), expected);
   assert.deepEqual(await settlePcOrders(pool), { settled: 0, failed: 0 });
   const [lines] = await pool.query(
     "SELECT o.prize,o.state FROM orders o JOIN order_batches b ON b.id=o.batch_id WHERE b.member_id=? ORDER BY o.id",
@@ -684,6 +781,7 @@ test("单个彩种停用或接口未适配不会影响其他正式任务", async
         },
         {
           game: "fc3d",
+          collection: { type: "21" },
           latest_draw_api:
             "https://api1.byw.bet/api?t=136&p=json&token=fixture",
         },
@@ -733,4 +831,120 @@ test("宾果只对完整连续的一天接受单期迟发，保留发布时间�
   );
   data[159].opentime = "2026-12-13 21:22:00";
   assert.throws(parse, /乱序/);
+});
+
+test("采集运行中新增未注册彩种，按四位配置采集、补采并拒绝过期请求", async (t) => {
+  const socketPath = process.env.TEST_MYSQL_SOCKET;
+  assert.match(socketPath || "", /^\/tmp\/cq3d\.[a-zA-Z0-9]+\/mysql\.sock$/);
+  process.env.DRAW_API_KEY = randomBytes(32).toString("base64");
+  const pool = mysql.createPool({
+    socketPath,
+    database: "legacy",
+    user: "root",
+    timezone: "Z",
+  });
+  t.after(() => pool.end());
+  await pool.query("UPDATE games SET enabled=0");
+  const now = () => Date.parse("2026-12-25T08:20:05+08:00");
+  const calls = [];
+  const read = async (url) => {
+    const day = url.searchParams.get("date") || "20261225";
+    calls.push(day);
+    const date = day.replace(/^(....)(..)(..)$/, "$1-$2-$3");
+    return JSON.stringify({
+      type: 777,
+      rows: 2,
+      nexttime: date + " 08:30:00",
+      data: [2, 1].map((i) => ({
+        expect: day + "00" + i,
+        opencode: "0,1,2,3",
+        opentime: date + " 08:" + i + "0:01",
+      })),
+    });
+  };
+  const feed = createPcFeed(pool, now, () => {}, {}, read);
+  const history = createHistoryJob(pool, now, () => {}, read);
+  await feed.poll();
+  await history.poll();
+  assert.deepEqual(calls, []);
+  const game = "dynamic4",
+    url = "https://api1.byw.bet/api?t=777&p=json&token=fixture";
+  const config = {
+    digits: 4,
+    delay: 5,
+    numbering: "date3",
+    breakStart: "09:00",
+    breakEnd: "09:20",
+  };
+  await pool.query(
+    "INSERT INTO games(game,title,enabled,close_seconds,cycle_seconds,hours_mode,hours_zone,opens_local,closes_local,latest_draw_api,dated_draw_api,draw_config) VALUES(?,?,1,30,600,'custom','Asia/Shanghai','08:00','10:00',?,?,?)",
+    [
+      game,
+      "四位测试",
+      sealApi(game, "latest", url),
+      sealApi(game, "date", url + "&date={date}"),
+      JSON.stringify(config),
+    ],
+  );
+  const serial = {
+    game,
+    type: "777",
+    start: "08:00",
+    end: "10:00",
+    cycleSeconds: 600,
+    collection: { ...config, numbering: "serial" },
+  };
+  const resumed = {
+    type: "777",
+    rows: 2,
+    nexttime: "2026-12-25 09:30:00",
+    data: ["09:00", "08:50"].map((time, i) => ({
+      expect: String(800010 - i),
+      opencode: "0,1,2,3",
+      opentime: "2026-12-25 " + time + ":01",
+    })),
+  };
+  const parse = () =>
+    parseBySource(
+      resumed,
+      Date.parse("2026-12-25T09:00:05+08:00"),
+      undefined,
+      serial,
+    );
+  assert.equal(parse().next.period, "800011");
+  resumed.nexttime = "2026-12-25 09:10:00";
+  assert.equal(parse().next, null);
+  feed.reset();
+  history.reset();
+  await feed.poll();
+  await history.poll();
+  assert.deepEqual(calls, ["20261225", "20261224"]);
+  const [records] = await pool.query(
+    "SELECT digits FROM draw_results WHERE game=?",
+    [game],
+  );
+  assert.deepEqual(
+    records.map((r) => r.digits),
+    Array(4).fill("0123"),
+  );
+  const [[next]] = await pool.query(
+    "SELECT period FROM periods WHERE game=? AND state<>'drawn'",
+    [game],
+  );
+  assert.equal(next.period, "20261225003");
+  const [old] = await activeSources(pool, "latest");
+  await pool.query("UPDATE games SET cycle_seconds=300 WHERE game=?", [game]);
+  assert.equal(
+    await savePcFeed(
+      pool,
+      old,
+      { list: [{ period: "20261225003", digits: "4567", at: now() }] },
+      now(),
+    ),
+    false,
+  );
+  await pool.query("UPDATE games SET enabled=0 WHERE game=?", [game]);
+  feed.reset();
+  await feed.poll();
+  assert.equal(calls.length, 2);
 });

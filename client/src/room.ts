@@ -24,10 +24,14 @@ export function parseRoomOrder(text: string, pc: boolean) {
   return items;
 }
 
+/** 金额预览先按分计算，超出单注上限的输入也要计入每轮限注判断。 */
+export function inputCents(text: string) {
+  if (!/^\d{1,9}(?:\.\d{1,2})?$/.test(text.trim())) return 0;
+  return Math.round(Number(text) * 100);
+}
 /** 以分为单位解析每注，拒绝指数、负数、额外小数位及越界金额。 */
 export function stakeCents(text: string) {
-  if (!/^\d{1,6}(?:\.\d{1,2})?$/.test(text.trim())) return 0;
-  const cents = Math.round(Number(text) * 100);
+  const cents = inputCents(text);
   return cents >= 100 && cents <= 10000000 ? cents : 0;
 }
 /** 快捷输入支持“大50”“和值17=20”“百位单 10”等，每行一注，整单校验。 */

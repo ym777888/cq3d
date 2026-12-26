@@ -2,7 +2,7 @@ import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import http from "node:http";
 import https from "node:https";
-import ipaddr from "ipaddr.js";
+import { publicAddress } from "./public-address.js";
 import { check, rows } from "./core.js";
 import { trialResult } from "./byw.js";
 
@@ -69,17 +69,7 @@ export function openApi(game, mode, value) {
   }
 }
 
-/** 出站仅连接已核验的公网地址，不使用代理、二次 DNS 解析或重定向。 */
-export function publicAddress(address) {
-  const ip = ipaddr.process(address);
-  if (ip.range() !== "unicast") return false;
-  if (ip.kind() === "ipv6")
-    return (
-      ip.match(ipaddr.parse("2000::"), 3) &&
-      !ip.match(ipaddr.parse("2001::"), 23)
-    );
-  return !ip.match(ipaddr.parse("192.0.0.0"), 24);
-}
+export { publicAddress };
 
 export async function readApi(url) {
   const host = url.hostname.replace(/^\[|\]$/g, "");

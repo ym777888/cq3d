@@ -23,6 +23,7 @@ const ranges = {
   lastMonth: "上月",
 };
 type Range = keyof typeof ranges;
+const props = defineProps<{ embedded?: boolean }>();
 const route = useRoute(),
   router = useRouter();
 const range = computed<Range>(() =>
@@ -70,6 +71,7 @@ function select(key: Range) {
     router.replace({ path: route.path, query: { ...route.query, range: key } });
 }
 function back() {
+  if (props.embedded) return router.replace("/reports");
   if (router.options.history.state.back) router.back();
   else router.replace("/mobile/profile");
 }

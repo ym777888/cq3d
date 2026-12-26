@@ -13,6 +13,7 @@ import {
   Headset,
   History,
   Menu,
+  Check,
   ChevronLeft,
   ChevronRight,
   ChevronDown,
@@ -48,6 +49,9 @@ import {
 } from "../store";
 import MobileGameBoard from "./MobileGameBoard.vue";
 import GameBack from "./GameBack.vue";
+import RoomRules from "./RoomRules.vue";
+import RoomPages from "./RoomPages.vue";
+import OrderTabs from "./OrderTabs.vue";
 import GameRoom from "./GameRoom.vue";
 import OrdersPage from "./OrdersPage.vue";
 import ReportsPage from "./ReportsPage.vue";
@@ -71,7 +75,13 @@ const props = defineProps<{
 const drawer = ref(false),
   gamePicker = ref(false),
   board = ref(route.query.view === "board"),
-  pausedOpen = ref(false);
+  roomPage = ref("");
+const gameDialog = ref<HTMLDialogElement>();
+// 与名单刷新和路由关闭逻辑共用开关，原生弹窗负责焦点限制与关闭后焦点恢复。
+watch(gamePicker, (open) => {
+  if (open) gameDialog.value?.showModal();
+  else gameDialog.value?.close();
+});
 const isHome = computed(() => route.path === "/home"),
   isGame = computed(() => route.path.startsWith("/game/")),
   isAvatar = computed(() => route.path === "/profile/avatar"),
@@ -214,15 +224,14 @@ const menu = [
 ];
 // “我的”仅展示指定入口，其他页面仍使用完整抽屉菜单。
 const memberMenu = menu.filter((item) =>
-  ["快捷金额", "彩种排序", "/announcements", "line", "/rules"].includes(
-    item.path,
-  ),
+  ["彩种排序", "/announcements", "line", "/rules"].includes(item.path),
 );
 watch(
   () => route.fullPath,
   () => {
     drawer.value = false;
     gamePicker.value = false;
+    roomPage.value = "";
   },
 );
 /** 刷新余额和订单，同时校准日期。 */
@@ -288,7 +297,6 @@ function closeOnEscape(event: KeyboardEvent) {
   if (event.key === "Escape") {
     drawer.value = false;
     gamePicker.value = false;
-    pausedOpen.value = false;
   }
 }
 const drawTimes = ref(new Map<string, DrawTime>());
@@ -297,7 +305,7 @@ const lobbyNow = ref(Date.now());
 watch(
   () => (isHome.value ? "home" : gamePicker.value ? "picker" : ""),
   (view, _, cleanup) => {
-    if (!view) return;
+    if (!view || typeof document === "undefined") return;
     let active = true,
       pending = false,
       offset = 0,
@@ -357,7 +365,8 @@ onUnmounted(() => window.removeEventListener("keydown", closeOnEscape));
       'mb-with-tabs': withTabs,
       'mb-service-page': isService,
       'mb-game-page': isGame,
-      'mb-chat-page': isGame && (!board || game === '加拿大PC28'),
+      'mb-chat-page':
+        isGame && (!board || game === '加拿大PC28' || game === '重庆时时彩'),
     }"
   >
     <header v-if="!isCenter" class="mb-header">
@@ -368,7 +377,12 @@ onUnmounted(() => window.removeEventListener("keydown", closeOnEscape));
         ></template
       ><template v-else-if="isGame">
         <GameBack />
-        <button class="mb-game-title" @click="gamePicker = true">
+        <button
+          class="mb-game-title"
+          aria-haspopup="dialog"
+          :aria-expanded="gamePicker"
+          @click="gamePicker = true"
+        >
           {{ game }} <ChevronDown :size="15" /></button
         ><button class="mb-line" @click="emit('modal', '线路切换')">
           <span>{{ store.branding.line }}</span></button
@@ -381,10 +395,13 @@ onUnmounted(() => window.removeEventListener("keydown", closeOnEscape));
             emit('notice', sound ? '已开启开奖提示音' : '已关闭开奖提示音');
           "
         >
-          <component
-            :is="sound ? Bell : BellOff"
-            :size="20"
-          /></button></template
+          <component :is="sound ? Bell : BellOff" :size="20" />
+        </button>
+        <RoomRules
+          v-if="!board || game === '加拿大PC28' || game === '重庆时时彩'"
+          :key="game"
+          :game="game"
+        /> </template
       ><template v-else
         ><button class="mb-back" aria-label="返回" @click="back">
           <ChevronLeft :size="24" />
@@ -429,8 +446,7 @@ onUnmounted(() => window.removeEventListener("keydown", closeOnEscape));
           <AvatarSprite :index="avatar" />
         </button>
         <div>
-          <strong>{{ account }}</strong
-          ><span v-if="isHome"
+          <strong>{{ account }}</strong><span v-if="isHome"
             >总余额:{{ store.balance.toFixed(2) }}
             <button aria-label="刷新余额" @click="refresh()">
               <RefreshCw :size="14" /></button
@@ -511,39 +527,45 @@ onUnmounted(() => window.removeEventListener("keydown", closeOnEscape));
     /></template>
     <template v-else-if="isGame"
       ><div class="mb-account-metrics">
-        <button @click="router.push(profilePath('会员资料'))">
+        <button aria-haspopup="dialog" @click="roomPage = '/profile/info'">
           <span>现金额度⌄</span><b>{{ store.balance.toFixed(2) }}</b></button
-        ><button @click="router.push('/orders')">
+        ><button aria-haspopup="dialog" @click="roomPage = '/orders'">
           <span>未结金额⌄</span><b>{{ pending.toFixed(2) }}</b></button
-        ><button @click="pausedOpen = true">
+        ><button aria-haspopup="dialog" @click="roomPage = '/tasks'">
           <span>停押任务⌄</span
           ><b class="mb-red">{{
             store.tasks.filter((t) => t.status === "已停押").length
           }}</b></button
-        ><button @click="router.push('/settled')">
+        ><button aria-haspopup="dialog" @click="roomPage = '/settled'">
           <span>今日输赢⌄</span><b>{{ profit.toFixed(2) }}</b>
         </button>
       </div>
       <section class="mb-draw-summary" aria-label="开奖结果">
-        <div class="mb-result-line" v-if="latest">
+        <div
+          class="mb-result-line"
+          :class="{ 'five-balls': latest.nums.length === 5 }"
+          v-if="latest"
+        >
           <span class="mb-period">{{ latest.period }}<small>期</small></span>
           <div class="mb-result-equation">
             <template v-for="(n, i) in latest.nums" :key="i"
               ><span v-if="i" class="mb-equation-sign">+</span
               ><b
-                :class="['mb-ball-red', 'mb-ball-green', 'mb-ball-blue'][i]"
+                :class="['mb-ball-red', 'mb-ball-green', 'mb-ball-blue'][i % 3]"
                 >{{ n }}</b
               ></template
             ><span class="mb-equation-sign">=</span
             ><b class="mb-sum-ball">{{ latest.sum }}</b>
           </div>
           <span class="mb-result-label"
-            >{{ latest.sum >= 14 ? "大" : "小"
+            >{{
+              latest.sum >= (latest.nums.length === 5 ? 23 : 14) ? "大" : "小"
             }}{{ latest.sum % 2 ? "单" : "双" }} {{ pcShape }}</span
           ><button
             class="mb-result-history"
             aria-label="查看开奖结果"
-            @click="router.push({ path: '/results', query: { game } })"
+            aria-haspopup="dialog"
+            @click="roomPage = '/results'"
           >
             <ChevronDown :size="16" />
           </button>
@@ -555,7 +577,7 @@ onUnmounted(() => window.removeEventListener("keydown", closeOnEscape));
           </button>
         </div>
       </section>
-      <template v-if="board && game !== '加拿大PC28'"
+      <template v-if="board && game !== '加拿大PC28' && game !== '重庆时时彩'"
         ><button class="mb-chat-return" @click="board = false">
           返回聊天版 <ChevronRight :size="14" /></button
         ><MobileGameBoard
@@ -570,7 +592,6 @@ onUnmounted(() => window.removeEventListener("keydown", closeOnEscape));
         :game="game"
         :initial-board="board"
         @presets="emit('modal', '快捷金额')"
-        @board="board = true"
         @notice="emit('notice', $event)"
       />
     </template>
@@ -581,24 +602,7 @@ onUnmounted(() => window.removeEventListener("keydown", closeOnEscape));
       mobile
     />
     <main v-else class="mb-secondary-content">
-      <nav v-if="isOrders" class="mb-personal-tabs" aria-label="投注记录">
-        <button
-          v-for="item in [
-            { path: '/orders', name: '未结明细' },
-            { path: '/settled', name: '今日已结' },
-          ]"
-          :key="item.path"
-          :class="{ active: route.path === item.path }"
-          @click="
-            router.push({
-              path: item.path,
-              query: { layout: 'mobile', from: route.query.from },
-            })
-          "
-        >
-          {{ item.name }}
-        </button>
-      </nav>
+      <OrderTabs v-if="isOrders" />
       <OrdersPage
         v-if="isOrders"
         :settled="route.path === '/settled'"
@@ -642,58 +646,38 @@ onUnmounted(() => window.removeEventListener("keydown", closeOnEscape));
         </footer>
       </aside>
     </div>
-    <div
-      class="modal-backdrop"
-      v-if="pausedOpen"
-      @click.self="pausedOpen = false"
-    >
-      <section class="modal" role="dialog" aria-label="停押任务">
-        <header>
-          <h2>停押任务</h2>
-          <button @click="pausedOpen = false">关闭</button>
-        </header>
-        <div class="modal-body">
-          <p v-if="!store.tasks.some((t) => t.status === '已停押')">
-            暂无已停押的追单任务。
-          </p>
-          <div
-            v-for="task in store.tasks.filter((t) => t.status === '已停押')"
-            :key="task.id"
-            class="sort-row"
-          >
-            <span
-              >{{ task.game }} · {{ task.tag }} · 剩 {{ task.periods }} 期</span
-            >
-            <button
-              class="text-button"
-              @click="
-                pausedOpen = false;
-                board = true;
-                router.push({
-                  path: gamePath(task.game, '快译'),
-                  query: { tab: '停押注单' },
-                });
-              "
-            >
-              查看任务
-            </button>
-          </div>
-        </div>
-      </section>
-    </div>
-    <div
-      v-if="gamePicker"
-      class="mb-sheet-overlay"
+    <RoomPages
+      v-if="isGame && roomPage"
+      :path="roomPage"
+      :game="game"
+      mobile
+      @close="roomPage = ''"
+    />
+    <dialog
+      v-if="isGame"
+      ref="gameDialog"
+      class="mb-game-dialog"
+      aria-labelledby="game-picker-title"
+      @cancel.prevent="gamePicker = false"
       @click.self="gamePicker = false"
     >
       <section class="mb-game-picker">
-        <h3>选择游戏</h3>
-        <button v-for="g in availableGames" :key="g" @click="chooseGame(g)">
-          {{ g }}<ChevronRight :size="16" /></button
-        ><button class="mb-picker-cancel" @click="gamePicker = false">
+        <h3 id="game-picker-title">选择游戏</h3>
+        <button
+          v-for="g in availableGames"
+          :key="g"
+          :aria-current="g === game"
+          @click="chooseGame(g)"
+        >
+          {{ g }}<Check v-if="g === game" :size="18" /><ChevronRight
+            v-else
+            :size="16"
+          />
+        </button>
+        <button class="mb-picker-cancel" @click="gamePicker = false">
           取消
         </button>
       </section>
-    </div>
+    </dialog>
   </div>
 </template>

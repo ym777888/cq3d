@@ -17,6 +17,8 @@ export interface Order {
   period: string;
   content: string;
   amount: number;
+  /** 下单时锁定的赔率。旧版接口可能未返回，不能以当前报价替代。 */
+  odds?: string;
   time: string;
   status: "未结算" | "已中奖" | "未中奖" | "已撤销";
   prize: number;
@@ -67,6 +69,8 @@ function restore() {
       published: string;
     }[],
     games: [] as {
+      id?: string;
+      mode?: string;
       enabled: number;
       title: string;
       url: string | null;
@@ -98,6 +102,7 @@ function restore() {
       "宾果28(3D)",
       "福彩3D",
       "体彩排列3",
+      "重庆时时彩",
     ],
   };
 }
@@ -156,6 +161,12 @@ export function results(game: string, date = "", draws = store.draws) {
     });
 }
 
+/** 订单列表和小票只展示成交赔率，去掉小数末尾多余的零。 */
+export function orderOdds(order: Order) {
+  const odds = Number(order.odds);
+  return Number.isFinite(odds) && odds > 0 ? String(odds) : "—";
+}
+
 /** 在当前筛选范围内按提交批次归并，部分撤单时净额只统计有效明细。 */
 export function orderGroups(rows: Order[], detail: boolean) {
   const groups = new Map<string, Order[]>();
@@ -175,6 +186,8 @@ export function orderGroups(rows: Order[], detail: boolean) {
     const prize = list.reduce((a, o) => a + o.prize, 0);
     return {
       ...first,
+      // 一个批次可以含多种赔率，汇总行不能继承第一笔的赔率。
+      odds: list.length === 1 ? first.odds : undefined,
       amount,
       prize,
       valid,

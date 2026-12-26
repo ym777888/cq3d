@@ -2,19 +2,10 @@
 /** 参考会员客户端外壳：顶部菜单、彩种导航、账户栏与独立页面全部由路由关联。 */
 import { computed, ref, watch, onMounted, onUnmounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
-import {
-  Bell,
-  BellOff,
-  Settings2,
-  X,
-  Check,
-  Menu,
-  Copy,
-} from "lucide-vue-next";
+import { Bell, BellOff, Settings2, X, Check, Menu } from "lucide-vue-next";
 import {
   games,
-  pcPlays,
-  threePlays,
+  playsFor,
   profilePages,
   gamePath,
   profilePath,
@@ -42,6 +33,10 @@ import {
   syncMember,
 } from "./session";
 import GameBack from "./components/GameBack.vue";
+import RoomRules from "./components/RoomRules.vue";
+import RoomPages from "./components/RoomPages.vue";
+import OrderReceipt from "./components/OrderReceipt.vue";
+import AnnouncementsPage from "./components/AnnouncementsPage.vue";
 import GameRoom from "./components/GameRoom.vue";
 import MobileApp from "./components/MobileApp.vue";
 import GameBoard from "./components/GameBoard.vue";
@@ -93,13 +88,25 @@ const isAuth = computed(() =>
   isProfile = computed(() => route.path.startsWith("/profile/")),
   isOrders = computed(() => ["/orders", "/settled"].includes(route.path)),
   isReports = computed(() => route.path.startsWith("/reports")),
-  plays = computed(() => (game.value === "加拿大PC28" ? pcPlays : threePlays)),
+  plays = computed(() => playsFor(game.value)),
   profileTab = computed(
     () =>
       (profilePages.find((p) => p.id === route.params.tab) || profilePages[0])
         .name,
   );
 const roomOpen = ref(false);
+const roomPage = ref("");
+watch(
+  () => route.fullPath,
+  () => {
+    roomPage.value = "";
+  },
+);
+/** 聊天时只切换弹窗内的内容，其他页面保留可分享的地址。 */
+function openPage(path: string) {
+  if (isGame.value && roomOpen.value) roomPage.value = path;
+  else void router.push(path);
+}
 const latest = computed(() => results(game.value)[0]),
   pending = computed(() => store.orders.filter((o) => o.status === "未结算")),
   pendingAmount = computed(() =>
@@ -171,10 +178,11 @@ watch(
     if (isGame.value) {
       // 明确指定的选号子页和走势页保留直达入口。
       roomOpen.value =
-        route.params.playId !== "trend" &&
-        route.query.view !== "board" &&
-        !route.query.tab &&
-        !route.query.sub;
+        game.value === "重庆时时彩" ||
+        (route.params.playId !== "trend" &&
+          route.query.view !== "board" &&
+          !route.query.tab &&
+          !route.query.sub);
       play.value = (
         plays.value.find((p) => p.id === route.params.playId) || plays.value[0]
       ).name;
@@ -224,15 +232,6 @@ async function signOut() {
     location.reload();
   } catch (e) {
     notify((e as Error).message);
-  }
-}
-/** 复制本地小票文本并反馈剪贴板权限失败。 */
-async function copy(text: string) {
-  try {
-    await navigator.clipboard.writeText(text);
-    notify("已复制小票");
-  } catch {
-    notify("浏览器未允许剪贴板操作");
   }
 }
 /** 打开指定订单的只读详情弹窗。 */
@@ -398,7 +397,10 @@ onUnmounted(() => {
     @detail="showDetail"
   />
   <div v-else class="reference-app" :class="['theme-' + theme]">
-    <header class="reference-header">
+    <header
+      :data-chat="(isGame && roomOpen) || undefined"
+      class="reference-header"
+    >
       <GameBack v-if="isGame" />
       <button class="reference-logo" @click="goGame(game)">
         <img src="/game-icon.png?v=lotto7" width="38" height="38" alt="" />
@@ -406,26 +408,32 @@ onUnmounted(() => {
       </button>
       <div v-if="latest" class="reference-latest">
         <div>
-          <strong>{{ game }}</strong
-          ><small>第{{ latest.period }}期开奖</small>
+          <strong>{{ game }}</strong><small>第{{ latest.period }}期开奖</small>
         </div>
         <div>
           <div class="header-balls">
             <template v-for="(n, i) in latest.nums" :key="i"
               ><span v-if="i">+</span
-              ><b :class="['ball-red', 'ball-green', 'ball-blue'][i]">{{
+              ><b :class="['ball-red', 'ball-green', 'ball-blue'][i % 3]">{{
                 n
               }}</b></template
             ><span>=</span><b class="ball-red">{{ latest.sum }}</b>
           </div>
           <small
-            >{{ latest.sum >= 14 ? "大" : "小"
+            >{{
+              latest.sum >= (latest.nums.length === 5 ? 23 : 14) ? "大" : "小"
             }}{{ latest.sum % 2 ? "单" : "双" }}　{{
-              new Set(latest.nums).size === 1
-                ? "豹子"
-                : new Set(latest.nums).size === 2
-                  ? "对子"
-                  : "杂六"
+              latest.nums.length === 5
+                ? latest.nums[0] === latest.nums[4]
+                  ? "和"
+                  : latest.nums[0] > latest.nums[4]
+                    ? "龙"
+                    : "虎"
+                : new Set(latest.nums).size === 1
+                  ? "豹子"
+                  : new Set(latest.nums).size === 2
+                    ? "对子"
+                    : "杂六"
             }}</small
           >
         </div>
@@ -453,11 +461,12 @@ onUnmounted(() => {
           v-for="n in nav"
           :key="n.path"
           :class="{ active: active(n.path) }"
-          @click="router.push(n.path)"
+          @click="openPage(n.path)"
         >
           {{ n.name }}</button
         ><button @click="modal = '退出系统'">退出系统</button>
       </nav>
+      <RoomRules v-if="isGame && roomOpen" :key="game" :game="game" />
     </header>
     <nav class="reference-game-nav">
       <button class="home-button" aria-label="游戏大厅" @click="goGame(game)">
@@ -526,29 +535,47 @@ onUnmounted(() => {
           <div>
             <dt>今日输赢：</dt>
             <dd :class="profit >= 0 ? 'positive' : 'negative'">
-              {{ money(profit) }}
+              <button
+                v-if="isGame && roomOpen"
+                class="text-button"
+                @click="openPage('/settled')"
+              >
+                {{ money(profit) }}
+              </button>
+              <template v-else>{{ money(profit) }}</template>
             </dd>
           </div>
           <div>
             <dt>现金额度：</dt>
-            <dd>{{ money(store.balance) }}</dd>
+            <dd>
+              <button
+                v-if="isGame && roomOpen"
+                class="text-button"
+                @click="openPage('/profile/info')"
+              >
+                {{ money(store.balance) }}
+              </button>
+              <template v-else>{{ money(store.balance) }}</template>
+            </dd>
           </div>
           <div>
             <dt>未结金额：</dt>
             <dd>
-              <button class="text-button" @click="router.push('/orders')">
+              <button class="text-button" @click="openPage('/orders')">
                 {{ money(pendingAmount) }}
               </button>
             </dd>
           </div>
         </dl>
         <div class="account-quick-links">
-          <button @click="router.push(profilePath('账变明细'))">
-            账变明细
-          </button>
+          <button @click="openPage(profilePath('账变明细'))">账变明细</button>
         </div>
-        <button v-if="isGame" class="secondary" @click="roomOpen = !roomOpen">
-          {{ roomOpen ? "点击版选号" : "进入群聊" }}
+        <button
+          v-if="isGame && !roomOpen"
+          class="secondary"
+          @click="roomOpen = true"
+        >
+          进入群聊
         </button>
       </aside>
       <main class="reference-content">
@@ -564,7 +591,6 @@ onUnmounted(() => {
             :key="game"
             :game="game"
             @presets="modal = '快捷金额'"
-            @board="roomOpen = false"
             @notice="notify"
           />
         </section>
@@ -604,26 +630,18 @@ onUnmounted(() => {
         />
         <ProfilePage v-else-if="isProfile" :tab="profileTab" @notice="notify" />
         <RulesPage v-else-if="route.path === '/rules'" :game="game" />
-        <section v-else-if="route.path === '/announcements'" class="panel">
-          <div class="reference-page-title">系统公告</div>
-          <div class="panel-body">
-            <p v-if="!store.notices.length">暂无已发布公告</p>
-            <article
-              v-for="a in store.notices"
-              :key="a.id"
-              class="announcement-item"
-            >
-              <h3>{{ a.title }}</h3>
-              <small>{{ a.published }}</small>
-              <p>{{ a.body }}</p>
-            </article>
-          </div>
-        </section>
+        <AnnouncementsPage v-else-if="route.path === '/announcements'" />
       </main>
     </div>
+    <RoomPages
+      v-if="isGame && roomOpen && roomPage"
+      :path="roomPage"
+      :game="game"
+      @close="roomPage = ''"
+    />
     <footer v-if="store.notices.length" class="reference-footer">
       <span>● {{ store.notices[0]?.title }}</span
-      ><button @click="router.push('/announcements')">更多</button>
+      ><button @click="openPage('/announcements')">更多</button>
     </footer>
   </div>
   <Transition name="toast"
@@ -652,38 +670,11 @@ onUnmounted(() => {
           </article>
           <button class="primary wide" @click="modal = ''">我知道了</button>
         </template>
-        <template v-else-if="modal === '订单详情' && detail"
-          ><dl class="detail-list">
-            <div
-              v-for="(v, k) in {
-                主单号: 'M' + (detail.batch || detail.id).slice(0, 10),
-                详单号: detail.id,
-                完成时间: detail.finished || '—',
-                游戏: detail.game,
-                期次: detail.period,
-                下注时间: detail.time,
-                投注内容: detail.content,
-                金额: money(detail.amount),
-                状态: detail.status,
-                中额: money(detail.prize),
-                标签: detail.tag || '—',
-              }"
-            >
-              <dt>{{ k }}</dt>
-              <dd>{{ v }}</dd>
-            </div>
-          </dl>
-          <button
-            class="secondary wide"
-            @click="
-              copy(
-                `${detail.id}\n${detail.game} ${detail.content}\n金额 ${detail.amount}`,
-              )
-            "
-          >
-            <Copy :size="16" />复制小票
-          </button></template
-        >
+        <OrderReceipt
+          v-else-if="modal === '订单详情' && detail"
+          :detail="detail"
+          @notice="notify"
+        />
         <template v-else-if="modal === '快捷金额'"
           ><label
             >预设金额<input

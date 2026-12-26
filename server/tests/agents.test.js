@@ -1,11 +1,14 @@
+import dns from "node:dns/promises";
+import http from "node:http";
+import https from "node:https";
 import { reviewFunds } from "../src/funds.js";
 import { startLottery } from "../src/lottery-runtime.js";
 import { openApi } from "../src/draw-api.js";
-import { createRoomFixture } from "./room-fixture.js";
+import { createRoomFixture } from "../src/room-fixture.js";
 import { adjustBalance } from "../src/operations.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { randomUUID, randomBytes } from "node:crypto";
+import { createHash, randomUUID, randomBytes } from "node:crypto";
 import mysql from "mysql2/promise";
 import { createHttpServer } from "../src/app.js";
 
@@ -63,12 +66,12 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
     });
   assert.equal((await setup()).status, 200);
   assert.equal((await setup()).status, 400);
-  function session(role) {
+  function session(role, target = server) {
     let cookie = "",
       pageKey = "";
     return async (op, body = {}, expected = 200, omitPage = false) => {
       const res = await fetch(
-        "http://127.0.0.1:" + server.address().port + "/api/" + op,
+        "http://127.0.0.1:" + target.address().port + "/api/" + op,
         {
           method: "POST",
           headers: {
@@ -76,8 +79,9 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
             "x-cq3d": "1",
             cookie,
             ...(!omitPage && pageKey ? { "x-cq3d-page": pageKey } : {}),
-            origin: "http://localhost:5174",
-            "x-local-setup": "allowed",
+            ...(target === server
+              ? { origin: "http://localhost:5174", "x-local-setup": "allowed" }
+              : { origin: "https://admin.example" }),
           },
           body: JSON.stringify({ role, ...body }),
         },
@@ -164,6 +168,38 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
   );
   await admin("roomTest", { game: "pc28", enabled: false });
   assert.ok((await admin("rooms")).rooms.every((r) => !r.enabled));
+  await t.test(
+    "生产管理端无需本机初始化头，登录后可按房间开关测试",
+    async () => {
+      process.env.NODE_ENV = "production";
+      const prod = createHttpServer(
+        pool,
+        () => ({ text: answer, data: "test" }),
+        () => now,
+        createRoomFixture(pool, () => now),
+      ).listen(0, "127.0.0.1");
+      try {
+        await new Promise((resolve) => prod.once("listening", resolve));
+        const operator = session("operator", prod);
+        await operator("rooms", {}, 401);
+        await operator("roomTest", { game: "pc28", enabled: true }, 401);
+        await auth(operator, "login", "owner");
+        await operator("rooms", {}, 401, true);
+        assert.ok((await operator("rooms")).rooms.every((r) => !r.enabled));
+        for (const enabled of [true, false]) {
+          const result = await operator("roomTest", { game: "pc28", enabled });
+          assert.equal(
+            result.rooms.find((r) => r.game === "pc28").enabled,
+            enabled,
+          );
+        }
+        await operator("logout");
+      } finally {
+        process.env.NODE_ENV = "development";
+        prod.close();
+      }
+    },
+  );
   // 新标签页仅有共享 Cookie 时不能恢复登录，心跳可以在无操作时延长回收期限。
   assert.equal((await admin("session", {}, 200, true)).login, "");
   await admin("agents", {}, 401, true);
@@ -194,9 +230,13 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
   await auth(admin, "login", "owner");
   await admin("create", { login: "partnerA", rate: 250, password });
   await admin("create", { login: "partnerB", rate: 500, password });
+  await pool.query(
+    "UPDATE agents SET created_at=NOW()-INTERVAL 7 DAY WHERE login='partnerA'",
+  );
   const {
     agents: [b, a],
   } = await admin("agents");
+  assert.deepEqual([a.ageDays, b.ageDays], [7, 0]);
   assert.equal(a.code, "100000");
   await admin("create", { login: a.login, rate: 250, password }, 409);
   const [[sequence]] = await pool.query(
@@ -248,10 +288,96 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
   assert.equal((await bob("report", { agentId: a.id })).users.length, 0);
   assert.ok((await admin("pcBook")).some((v) => v.label === "和值17"));
   assert.deepEqual(await member("pcBook"), []);
+  const threeBook = await admin("pcBook", { game: "fc3d" });
+  assert.equal(threeBook.length, 74);
+  const rule = {
+    game: "fc3d",
+    label: "跨度 0",
+    odds: 70,
+    minimum: 1,
+    maximum: 500,
+    enabled: false,
+  };
+  await admin("setPcRule", rule);
+  assert.equal((await member("pcBook", { game: "fc3d" })).length, 73);
+  assert.equal((await member("pcBook", { game: "ca3d" })).length, 74);
+  await admin("setPcRule", {
+    ...rule,
+    enabled: true,
+    odds: 71,
+    maximum: 100000,
+  });
+  // 在隔离库验证启停范围、权限和过期确认，复原后继续核对原始赔率及限额。
+  const stop = { game: "fc3d", enabled: false, expectedCount: 74 };
+  await member("setRuleStatus", stop, 403);
+  await alice("setRuleStatus", stop, 403);
+  for (const patch of [
+    { game: "unknown" },
+    { enabled: "false" },
+    { expectedCount: 0 },
+  ]) {
+    await admin("setRuleStatus", { ...stop, ...patch }, 400);
+  }
+  await admin("setRuleStatus", { ...stop, expectedCount: 73 }, 409);
+  assert.equal((await admin("setRuleStatus", stop)).count, 74);
+  assert.deepEqual(await member("pcBook", { game: "fc3d" }), []);
+  assert.equal((await member("pcBook", { game: "pl3" })).length, 74);
+  await admin("setRuleStatus", stop, 409);
+  assert.equal(
+    (await admin("setRuleStatus", { ...stop, game: "all", expectedCount: 222 }))
+      .count,
+    222,
+  );
+  assert.equal(
+    (
+      await admin("setRuleStatus", {
+        game: "all",
+        enabled: true,
+        expectedCount: 296,
+      })
+    ).count,
+    296,
+  );
+  assert.deepEqual(await admin("pcBook", { game: "fc3d" }), threeBook);
   await member("parameters", {}, 403);
   await alice("parameters", {}, 403);
   await member("saveParameter", {}, 403);
-  assert.equal((await admin("parameters")).length, 8);
+  assert.equal((await admin("parameters")).length, 10);
+  await member("setRuleLimits", { game: "all", minimum: 2 }, 403);
+  await alice("setRuleLimits", { game: "all", minimum: 2 }, 403);
+  for (const invalid of [
+    { game: "all" },
+    { minimum: 2 },
+    { game: "all", minimum: 0 },
+    { game: "all", maximum: 2.001 },
+    { game: "fc3d", minimum: 9, maximum: 8 },
+  ]) {
+    await admin("setRuleLimits", invalid, 400);
+  }
+  const bulk = await admin("setRuleLimits", {
+    game: "all",
+    minimum: 2.5,
+    maximum: 90,
+  });
+  assert.equal(bulk.count, 296);
+  const byGame = await admin("setRuleLimits", { game: "fc3d", maximum: 30 });
+  assert.equal(byGame.count, 74);
+  await admin("setRuleLimits", { game: "all", minimum: 50 }, 400);
+  for (const game of ["fc3d", "pl3", "ca3d", "bingo"]) {
+    const book = await admin("pcBook", { game });
+    assert(
+      book.every(
+        (v) =>
+          Number(v.minimum) === 2.5 &&
+          Number(v.maximum) === (game === "fc3d" ? 30 : 90),
+      ),
+    );
+    assert.deepEqual(
+      book.map((v) => [v.odds, v.enabled]),
+      threeBook.map((v) => [v.odds, v.enabled]),
+    );
+  }
+  await admin("setRuleLimits", { game: "all", minimum: 1, maximum: 100000 });
   const changeParam = async (key, value, status = 200) =>
     admin(
       "saveParameter",
@@ -287,6 +413,10 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
     serviceUrl: "",
   });
   await changeParam("bet.min", "0.5", 400);
+  for (const value of ["-1", "0", "10.123", "NaN"])
+    await changeParam("bet.round", value, 400);
+  await changeParam("bet.round", "100.50");
+  await changeParam("bet.round", "");
   await changeParam("withdraw.min", "10");
   await changeParam("withdraw.max", "9", 400);
   await changeParam("withdraw.daily", "100.01");
@@ -308,9 +438,21 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
   );
   for (const op of ["cancel", "submit", "settle", "task"])
     await member(op, { account: "user1" }, 403);
+  // 固定注册日期，覆盖北京时间跨日及注册当天。
+  await pool.query(
+    "UPDATE members SET created_at=UTC_TIMESTAMP()-INTERVAL IF(login='user1',7,0) DAY WHERE login IN ('user1','user2')",
+  );
   const overview = await admin("operations");
+  assert.deepEqual(
+    Object.fromEntries(overview.members.map((m) => [m.member, m.ageDays])),
+    { user1: 7, user2: 0 },
+  );
   assert.equal(overview.orders.length, 0);
   assert.equal(overview.members.length, 2);
+  assert.deepEqual(
+    Object.fromEntries(overview.members.map((m) => [m.member, m.agentLogin])),
+    { user1: a.login, user2: null },
+  );
   assert.equal(overview.games.length, 5);
   const pc = overview.games.find((g) => g.id === "pc28");
   assert.ok(
@@ -521,6 +663,24 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
     row: { ...notice, status: "草稿" },
   });
   assert.deepEqual((await member("account")).notices, []);
+  const memberLimit = { member: "user1", previous: null, value: "2500.50" };
+  const storedLimit = async () =>
+    (await admin("operations")).members.find((m) => m.member === "user1")
+      .roundLimit;
+  assert.equal(await storedLimit(), null);
+  await member("setMemberRoundLimit", memberLimit, 403);
+  await alice("setMemberRoundLimit", memberLimit, 403);
+  for (const value of [null, 0, "0", "-1", "1.111", "1e4", "10000000000000"])
+    await admin("setMemberRoundLimit", { ...memberLimit, value }, 400);
+  await admin("setMemberRoundLimit", memberLimit);
+  assert.equal(await storedLimit(), "2500.50");
+  await admin("setMemberRoundLimit", memberLimit, 409);
+  await admin("setMemberRoundLimit", {
+    ...memberLimit,
+    previous: "2500.50",
+    value: "",
+  });
+  assert.equal(await storedLimit(), null);
   const adjustment = {
     member: "user1",
     revision: overview.members.find((m) => m.member === "user1").revision,
@@ -589,6 +749,102 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
   assert.equal((await other("account")).balance, 0);
   assert.equal(Number((await alice("report")).users[0].spent), 0);
   assert.deepEqual((await alice("report")).entries, []);
+  // 新增记录与更新分开，禁止重名、覆盖内置彩种或绕过校验直接上架。
+  const custom = {
+    section: "games",
+    create: true,
+    row: {
+      game: "  测试彩种  ",
+      status: "启用",
+      cycleSeconds: 180,
+      seconds: 30,
+      schedule: { mode: "pending" },
+      latestDrawApi: "https://example.org/latest",
+      datedDrawApi: "",
+    },
+  };
+  await member("configure", custom, 403);
+  await alice("configure", custom, 403);
+  for (const bad of [
+    { game: " " },
+    { id: "fc3d" },
+    { cycleSeconds: 15 },
+    { collection: { digits: 17 } },
+    { collection: { breakStart: "09:00" } },
+    { collection: { numbering: "date3" } },
+    {
+      latestDrawApi: "https://api1.byw.bet/api?p=json&t=777&token=fixture",
+      datedDrawApi:
+        "https://api1.byw.bet/api?p=json&t=778&token=fixture&date={date}",
+    },
+    { schedule: { mode: "reference" } },
+  ]) {
+    await admin(
+      "configure",
+      { ...custom, row: { ...custom.row, ...bad } },
+      400,
+    );
+  }
+  await admin("configure", custom);
+  await admin("configure", custom, 409);
+  const added = (await admin("operations")).games.find(
+    (g) => g.game === "测试彩种",
+  );
+  assert.match(added.id, /^g[a-f0-9]{14}$/);
+  assert.equal(added.status, "停用");
+  await admin("configure", {
+    ...custom,
+    row: { ...custom.row, game: "重庆时时彩" },
+  });
+  const five = (await admin("operations")).games.find(
+    (g) => g.game === "重庆时时彩",
+  );
+  assert.equal(five.collection.digits, 5);
+  assert.equal(five.collection.numbering, "date3");
+  assert.equal(five.collection.breakEnd, "07:10");
+  assert.equal(five.cycleSeconds, 1200);
+  assert.equal(five.schedule.mode, "reference");
+  assert.equal(five.status, "停用");
+  const initialBook = await admin("pcBook", { game: five.id });
+  assert.equal(initialBook.length, 115);
+  assert(initialBook.every((v) => !v.enabled && Number(v.odds) > 0));
+  assert.equal(
+    initialBook.find((v) => v.label === "梭哈 顺子").odds,
+    "60.0000",
+  );
+  const fivePreview = await member("pcBook", {
+    game: five.id,
+    withBudget: true,
+  });
+  assert.deepEqual(fivePreview.rates, []);
+  assert.deepEqual(
+    fivePreview.catalog.map((v) => v.displayOdds),
+    initialBook.map((v) => v.odds),
+  );
+  assert(fivePreview.catalog.every((v) => !v.odds));
+  assert.equal(added.schedule.mode, "pending");
+  assert.equal(
+    (await admin("editDrawApis", { game: added.id })).latestDrawApi,
+    custom.row.latestDrawApi,
+  );
+  await admin("configure", {
+    section: "games",
+    row: {
+      ...added,
+      cycleSeconds: 300,
+      schedule: {
+        mode: "custom",
+        zone: "Asia/Shanghai",
+        start: "08:00",
+        end: "23:30",
+      },
+    },
+  });
+  assert.equal(
+    (await admin("operations")).games.find((g) => g.id === added.id)
+      .cycleSeconds,
+    300,
+  );
   await admin("update", { id: a.id, rate: 500, enabled: false });
   await alice("report", {}, 401);
   await auth(other, "register", "user3", a.code, 400);
@@ -613,6 +869,8 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
   };
   await member("preferences", { ...owner, ...prefs, rebate: 99 }, 400);
   await member("preferences", { ...owner, ...prefs });
+  // 升级前客户端只提交五个彩种，服务端应保留原排序并追加五球房间。
+  prefs.gameOrder.push("重庆时时彩");
   assert.deepEqual((await member("account")).preferences, prefs);
   await other("avatar", { ...owner, avatar: 0 }, 409);
   for (const avatar of [-1, 48, 1.5, "1", null])
@@ -854,6 +1112,465 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
     (await other("personalReport", { account: "user2", range: "month" })).bet,
     "0.00",
   );
+  await t.test("通道配置、支付表单和异步到账", async (t) => {
+    // 仅替换测试域名解析及连接目标，用隔离 HTTP 服务检查真实 POST 请求体。
+    const logs = [],
+      rawResponses = [];
+    const prefix = "[支付通道] ";
+    t.mock.method(console, "info", (line) => {
+      if (line.startsWith(prefix))
+        logs.push(JSON.parse(line.slice(prefix.length)));
+      else rawResponses.push(line);
+    });
+    const submitted = [];
+    const cashier = "https://checkout.example/pay?a=1&b=%2f";
+    const plainUrl =
+      "https://checkout.example/Pay_Order_getOrder_123456789012345678";
+    const successBody =
+      '  {\n  "code": 200, "data": {"pay_url":"' +
+      cashier +
+      '","token":"fixture-secret-token"}\n}  ';
+    const failureBody = JSON.stringify({
+      code: 500,
+      msg: "渠道维护",
+      url: cashier,
+    });
+    const redirectBody = "<html>\n跳转中\n</html>";
+    let mode = "json",
+      releaseGateway,
+      markReceived;
+    const received = new Promise((resolve) => {
+      markReceived = resolve;
+    });
+    const resume = new Promise((resolve) => {
+      releaseGateway = resolve;
+    });
+    const gateway = http
+      .createServer(async (req, res) => {
+        let raw = "";
+        for await (const part of req) raw += part;
+        const fields = Object.fromEntries(new URLSearchParams(raw));
+        const [[record]] = await pool.query(
+          "SELECT state FROM fund_requests WHERE payment_order=?",
+          [fields.pay_orderid],
+        );
+        submitted.push({
+          raw,
+          fields,
+          method: req.method,
+          path: req.url,
+          type: req.headers["content-type"],
+          state: record?.state,
+        });
+        if (submitted.length === 1) {
+          markReceived();
+          await resume;
+        }
+        if (mode === "redirect")
+          res.writeHead(302, { Location: cashier }).end(redirectBody);
+        else if (mode === "plain") res.end(plainUrl);
+        else if (mode === "failure") res.end(failureBody);
+        else res.end(successBody);
+      })
+      .listen(0, "127.0.0.1");
+    await new Promise((resolve) => gateway.once("listening", resolve));
+    t.after(() => gateway.close());
+    const lookup = dns.lookup;
+    t.mock.method(dns, "lookup", (host, options) =>
+      host === "gateway.example"
+        ? Promise.resolve([{ address: "8.8.8.8", family: 4 }])
+        : lookup(host, options),
+    );
+    t.mock.method(https, "request", (url, options, done) => {
+      assert.equal(url.hostname, "gateway.example");
+      return http.request(
+        {
+          ...options,
+          hostname: "127.0.0.1",
+          port: gateway.address().port,
+          path: url.pathname + url.search,
+        },
+        done,
+      );
+    });
+    const secret = " " + randomBytes(16).toString("hex") + " ";
+    const online = { ...funds("deposit", "25"), channel: "wutong" };
+    await member("requestFunds", online, 409);
+    await member("savePaymentChannel", {}, 403);
+    assert.deepEqual(await member("paymentChannels"), [
+      {
+        code: "offline",
+        name: "线下充值",
+        icon: "",
+        rules: {
+          min: "",
+          max: "",
+          tiers: "50,100,200,500,1000,2000",
+          allowCustom: true,
+        },
+      },
+    ]);
+    await admin("savePaymentChannel", {
+      code: "offline",
+      enabled: false,
+      revision: 1,
+    });
+    assert.deepEqual(await member("paymentChannels"), []);
+    await member("requestFunds", funds("deposit", "5"), 409);
+    await admin("savePaymentChannel", {
+      code: "offline",
+      name: "线下充值",
+      rules: { min: "10", max: "500", tiers: "", allowCustom: true },
+      icon: "alipay",
+      enabled: true,
+      revision: 2,
+    });
+    assert.equal((await member("paymentChannels"))[0].icon, "alipay");
+    await member("requestFunds", funds("deposit", "9.99"), 400);
+    await member("requestFunds", funds("deposit", "500.01"), 400);
+    const initial = await admin("paymentChannels", { code: "wutong" });
+    assert.equal(initial.adminName, "通道 1 · 梧桐支付");
+    await admin("savePaymentChannel", { ...initial, adminName: "  " }, 400);
+    await admin("savePaymentChannel", { ...initial, adminName: "甲通道" });
+    assert.equal((await admin("paymentChannels"))[0].adminName, "甲通道");
+    const rules = {
+      min: "25",
+      max: "1000",
+      tiers: "25,100,500,1000",
+      allowCustom: false,
+    };
+    const config = {
+      code: "wutong",
+      rules,
+      name: "快捷充值",
+      icon: "wechat",
+      merchant: "10001",
+      bank: "ABC",
+      product: "充值",
+      gateway:
+        "https://Gateway.example:443/custom/Submit.html/?a=%2f&b=1+2&a=3",
+      site: "https://obsolete.example",
+      secret,
+      enabled: true,
+      revision: 2,
+    };
+    await admin("savePaymentChannel", { ...config, secret: "" }, 400);
+    await admin(
+      "savePaymentChannel",
+      {
+        ...config,
+        gateway: "javascript:void(0)",
+      },
+      400,
+    );
+    await changeParam("payment.callbackUrl", "javascript:invalid", 400);
+    await changeParam(
+      "payment.callbackUrl",
+      "https://user:pass@example.org",
+      400,
+    );
+    await admin("savePaymentChannel", { ...config, icon: "unknown" }, 400);
+    for (const change of [
+      { min: "1001" },
+      { tiers: "" },
+      { tiers: "100，500" },
+      { tiers: "25,25" },
+      { tiers: "24,100" },
+      { tiers: "100,1001" },
+      { allowCustom: "false" },
+    ]) {
+      await admin(
+        "savePaymentChannel",
+        { ...config, rules: { ...rules, ...change } },
+        400,
+      );
+    }
+    await admin("savePaymentChannel", {
+      ...config,
+      rules: { ...rules, tiers: "25, 100,500,1000" },
+    });
+    await admin("savePaymentChannel", config, 409);
+    const [[saved]] = await pool.query(
+      "SELECT settings FROM payment_channels WHERE code='wutong'",
+    );
+    assert.equal(saved.settings.apiKey, secret);
+    const detail = await admin("paymentChannels", { code: "wutong" });
+    assert.equal(detail.adminName, "甲通道");
+    assert.equal(detail.gateway, config.gateway);
+    assert.equal(detail.icon, "wechat");
+    assert.ok(!("site" in detail) && !("site" in saved.settings));
+    assert.deepEqual(
+      (await member("paymentChannels")).map((c) => c.code),
+      ["offline"],
+    );
+    await member("requestFunds", online, 409);
+    await changeParam(
+      "payment.callbackUrl",
+      "https://client.example/index.html#/mobile/deposit?view=records",
+    );
+    assert.equal(
+      (await admin("parameters", { key: "payment.callbackUrl" })).value,
+      "https://client.example",
+    );
+    assert.equal(detail.secret, secret);
+    await admin("savePaymentChannel", { ...detail, secret: "" }, 400);
+    await admin("savePaymentChannel", { ...detail, adminName: "乙通道" });
+    assert.equal((await admin("paymentChannels"))[0].adminName, "乙通道");
+    assert.deepEqual(
+      await member("paymentChannels", { code: "wutong" }),
+      await member("paymentChannels"),
+    );
+    assert.equal((await admin("paymentChannels"))[0].secret, undefined);
+    assert.deepEqual((await member("paymentChannels"))[0], {
+      code: "wutong",
+      name: "快捷充值",
+      icon: "wechat",
+      rules,
+    });
+    for (const value of ["24", "26", "1000.01"]) {
+      await member(
+        "requestFunds",
+        { ...funds("deposit", value), channel: "wutong" },
+        400,
+      );
+    }
+    assert.equal(submitted.length, 0);
+    const firstSubmission = member("requestFunds", online);
+    try {
+      await Promise.race([received, firstSubmission]);
+      await member("requestFunds", online, 409);
+    } finally {
+      releaseGateway();
+    }
+    const response = await firstSubmission;
+    const { id } = response;
+    assert.deepEqual(response, { id, paymentUrl: cashier });
+    const [payment] = submitted;
+    assert.equal(payment.method, "POST");
+    assert.equal(payment.state, "pending");
+    assert.match(payment.type, /^application\/x-www-form-urlencoded/);
+    assert.equal(payment.fields.pay_productname, "充值");
+    assert.equal(Object.keys(payment.fields).length, 9);
+
+    await member("requestFunds", { ...online, channel: "offline" }, 409);
+    await admin("reviewFunds", { id, state: "approved" }, 409);
+    assert.equal(payment.path, "/custom/Submit.html/?a=%2f&b=1+2&a=3");
+    assert.equal(submitted.length, 1);
+    const {
+      pay_orderid: orderid,
+      pay_applydate: date,
+      pay_md5sign,
+    } = payment.fields;
+    assert.match(orderid, /^[0-9a-f]{20}$/);
+    const md5 = (str) =>
+      createHash("md5")
+        .update(str + "&key=" + secret)
+        .digest("hex")
+        .toUpperCase();
+    assert.equal(
+      pay_md5sign,
+      md5(
+        `pay_amount=25.00&pay_applydate=${date}&pay_bankcode=ABC&pay_callbackurl=https://client.example/api/pay/wutong/return&pay_memberid=10001&pay_notifyurl=https://client.example/api/pay/wutong/notify&pay_orderid=${orderid}`,
+      ),
+    );
+    // 复制为新通道后使用独立的开关和渠道编码，不能用原申请标识跨通道重试。
+    const copy = {
+      ...detail,
+      code: "wutong_0123456789abcdef",
+      revision: 0,
+      adminName: "乙通道副本",
+      bank: "COPY",
+      enabled: false,
+    };
+    await member("savePaymentChannel", copy, 403);
+    await admin("savePaymentChannel", { ...copy, secret: "" }, 400);
+    await admin("savePaymentChannel", copy);
+    await admin("savePaymentChannel", copy, 409);
+    const copied = await admin("paymentChannels", { code: copy.code });
+    assert.equal(copied.revision, 1);
+    assert.equal(copied.secret, secret);
+    assert.equal(copied.gateway, detail.gateway);
+    assert.equal(copied.enabled, false);
+    assert.deepEqual(copied.rules, rules);
+    const otherOrder = { ...funds("deposit", "1000"), channel: copy.code };
+    await member("requestFunds", otherOrder, 409);
+    await admin("savePaymentChannel", {
+      code: copy.code,
+      revision: 1,
+      enabled: true,
+    });
+    await member("requestFunds", { ...online, channel: copy.code }, 409);
+    await member(
+      "requestFunds",
+      { ...funds("deposit", "40"), channel: copy.code },
+      400,
+    );
+    await changeParam("payment.callbackUrl", "https://new.example:8443/");
+
+    mode = "redirect";
+    const duplicate = await member("requestFunds", otherOrder);
+    assert.equal(duplicate.paymentUrl, cashier);
+    assert.equal(submitted.length, 2);
+    assert.equal(
+      submitted[1].fields.pay_notifyurl,
+      "https://new.example:8443/api/pay/wutong/notify",
+    );
+    assert.equal(
+      submitted[1].fields.pay_callbackurl,
+      "https://new.example:8443/api/pay/wutong/return",
+    );
+    assert.equal(submitted[1].fields.pay_bankcode, "COPY");
+    assert.equal(payment.fields.pay_bankcode, "ABC");
+
+    await admin("savePaymentChannel", {
+      code: copy.code,
+      revision: 2,
+      enabled: false,
+    });
+    mode = "failure";
+    const retryOrder = { ...funds("deposit", "25"), channel: "wutong" };
+    await member("requestFunds", retryOrder, 502);
+    mode = "json";
+    const second = await member("requestFunds", retryOrder);
+    assert.equal(second.paymentUrl, cashier);
+    assert.equal(submitted.length, 4);
+    assert.notEqual(
+      submitted[2].fields.pay_orderid,
+      submitted[3].fields.pay_orderid,
+    );
+    assert.equal(
+      submitted[3].fields.pay_notifyurl,
+      submitted[1].fields.pay_notifyurl,
+    );
+    // 即使原客户端重复使用同一申请标识，成功后再次提交也必须重新请求网关。
+    mode = "plain";
+    const nextOrder = await member("requestFunds", online);
+    assert.equal(nextOrder.paymentUrl, plainUrl);
+    assert.notEqual(nextOrder.id, id);
+    assert.equal(submitted.length, 5);
+    assert.equal(new Set(submitted.map((x) => x.fields.pay_orderid)).size, 5);
+    assert.equal(
+      submitted[4].fields.pay_notifyurl,
+      submitted[1].fields.pay_notifyurl,
+    );
+    await changeParam("payment.callbackUrl", "");
+    await member("requestFunds", online, 409);
+    await admin("savePaymentChannel", {
+      ...config,
+      revision: 4,
+      secret: randomBytes(16).toString("hex"),
+      enabled: false,
+    });
+    await member(
+      "requestFunds",
+      { ...funds("deposit", "25"), channel: "wutong" },
+      409,
+    );
+    const url =
+      "http://127.0.0.1:" + server.address().port + "/api/pay/wutong/";
+    const notify = (changes = {}, path = "notify") => {
+      const data = {
+        amount: "25",
+        datetime: "2026-12-26 12:00:00",
+        memberid: "10001",
+        orderid,
+        returncode: "00",
+        transaction_id: "trade1",
+        ...changes,
+      };
+      const sign = md5(
+        Object.entries(data)
+          .map(([k, v]) => k + "=" + v)
+          .join("&"),
+      );
+      return fetch(url + path, {
+        method: "POST",
+        redirect: "manual",
+        body: new URLSearchParams({ sign, ...data }),
+      });
+    };
+    assert.equal((await notify({}, "return")).status, 303);
+    for (const change of [
+      { amount: "26" },
+      { memberid: "10002" },
+      { returncode: "01" },
+      { sign: "invalid" },
+    ])
+      assert.equal((await notify(change)).status, 400);
+    assert.equal((await member("account")).balance, 123.45);
+    const replies = await Promise.all([notify(), notify()]);
+    for (const reply of replies) assert.equal(await reply.text(), "OK");
+    assert.equal(
+      (await notify({ orderid: submitted[3].fields.pay_orderid })).status,
+      409,
+    );
+    assert.equal((await member("account")).balance, 148.45);
+    await member("requestFunds", online, 409);
+    assert.equal(submitted.length, 5);
+    const record = (await admin("fundRequests", { state: "approved" }))
+      .items[0];
+    assert.equal(record.paymentOrder, orderid);
+    assert.equal(record.trade, "trade1");
+    assert.equal(record.channelName, "快捷充值");
+    assert.equal((await member("personalReport", reportBody)).deposit, "35.55");
+    const events = logs.filter((x) => x.order === orderid);
+    const sent = events.find((x) => x.event === "通道下单请求");
+    assert.equal(sent.fields.pay_amount, "25.00");
+    assert.equal(sent.apiKey, secret);
+    assert.ok(!JSON.stringify(payment.fields).includes(secret.trim()));
+    assert.ok(
+      logs.every(
+        (x) =>
+          x.event === "通道下单请求" ||
+          !JSON.stringify(x).includes(secret.trim()),
+      ),
+    );
+    assert.deepEqual(sent.fields, payment.fields);
+    assert.equal(sent.gateway, config.gateway);
+    assert.equal(sent.channel, "wutong");
+    const flow = logs.filter((x) => x.traceId === sent.traceId);
+    assert.ok(
+      flow.some(
+        (x) =>
+          x.event === "通道下单响应" &&
+          x.status === 200 &&
+          x.body === undefined,
+      ),
+    );
+    assert.ok(
+      flow.some(
+        (x) =>
+          x.event === "通道响应原文" &&
+          x.bytes === Buffer.byteLength(successBody),
+      ),
+    );
+    assert.deepEqual(rawResponses, [
+      successBody,
+      redirectBody,
+      failureBody,
+      successBody,
+      plainUrl,
+    ]);
+    assert.ok(flow.some((x) => x.event === "响应完成" && x.status === 200));
+    assert.ok(logs.some((x) => x.location === cashier && x.status === 302));
+    assert.ok(logs.some((x) => x.code === 500 && x.msg === "渠道维护"));
+    assert.ok(logs.some((x) => x.event === "支付链接解析失败"));
+    assert.ok(events.some((x) => x.message === "支付通知无效"));
+
+    assert.equal(events.filter((x) => x.event === "通道下单请求").length, 1);
+    for (const event of ["入账完成", "重复通知"])
+      assert.equal(events.filter((x) => x.event === event).length, 1, event);
+    assert.ok(
+      flow.some((x) => x.event === "发送表单" && x.body === payment.raw),
+    );
+    assert.ok(flow.some((x) => x.paymentUrl === cashier));
+    for (const event of ["异步通知", "页面回跳"]) {
+      const entry = events.find((x) => x.event === event);
+      assert.equal(entry.fields.transaction_id, "trade1");
+      assert.equal(entry.fields.memberid, "10001");
+      assert.match(entry.fields.sign, /^[0-9A-F]{32}$/);
+    }
+  });
   const ro = async (key, path) =>
     fetch(
       "http://127.0.0.1:" + server.address().port + "/api/readonly/" + path,

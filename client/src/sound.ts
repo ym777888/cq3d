@@ -1,6 +1,6 @@
 import { ref } from "vue";
-import countdownUrl from "../assets/3s_countdown.mp3";
-import openUrl from "../assets/open.mp3";
+import countdownUrl from "./assets/3s_countdown.mp3";
+import openUrl from "./assets/open.mp3";
 
 const files = { countdown: countdownUrl, open: openUrl };
 type Cue = keyof typeof files;

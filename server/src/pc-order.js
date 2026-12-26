@@ -1,64 +1,34 @@
-import { betRange } from "./parameters.js";
-import { pcSource } from "./pc28-feed.js";
+import { betLimits, checkRoundLimit, roundBudget } from "./parameters.js";
+import { ids } from "./byw.js";
+import { sourceUrl, drawGame } from "./draw-source.js";
+import { playsFor, gameKey } from "./play-registry.js";
 import { check, rows, transaction } from "./core.js";
 
-/** 两种下单方式使用同一玩法目录。名称是输入语言，入账以现有玩法表联合主键为准。 */
-const basic = [
-  "极大",
-  "极小",
-  "红波",
-  "绿波",
-  "蓝波",
-  "大单",
-  "大双",
-  "豹子",
-  "顺子",
-  "对子",
-  "小单",
-  "小双",
-  "庄",
-  "庄对",
-  "和",
-  "闲对",
-  "闲",
-  "大",
-  "小",
-  "单",
-  "双",
-];
-const catalog = [
-  ...Array.from({ length: 28 }, (_, i) => ({
-    label: "和值" + i,
-    play: "和值",
-    choice: String(i),
-  })),
-  ...basic.map((label) => ({ label, play: "主势盘", choice: label })),
-  ...["百", "十", "个"].flatMap((prefix, i) =>
-    [..."0123456789大小单双"].map((n) => ({
-      label: prefix + n,
-      play: "定位",
-      choice: "第" + (i + 1) + "球 " + n,
-    })),
-  ),
-];
-const byLabel = new Map(catalog.map((v) => [v.label, v]));
-
-/** 遇到目录以外的历史玩法应留待核对，不能直接判负。 */
-export function knownPcChoice(play, choice) {
-  return catalog.some((v) => v.play === play && v.choice === choice);
+/** 旧版报价请求未带彩种时由调用处指定 PC28，未知编码不能回落。 */
+function catalogFor(game) {
+  check(playsFor(game), "彩种无效");
+  return playsFor(game).catalog;
 }
 
-/** 不填充默认赔率。管理员可看到尚未配置的选项，会员仅获取已启用的价格和限额。 */
-export async function pcBook(pool, admin = false) {
-  const range = admin ? null : await betRange(pool);
+/** 遇到目录以外的历史玩法应留待核对，不能直接判负。 */
+export function knownPcChoice(play, choice, game = "pc28") {
+  return catalogFor(game).some((v) => v.play === play && v.choice === choice);
+}
+
+/** 不填充默认赔率。管理员可看到尚未配置的选项，会员可提交报价仅包含已启用且限额有效的项。 */
+export async function pcBook(pool, admin = false, game = "pc28", request) {
+  const options = catalogFor(game);
+  const limits = admin ? null : await betLimits(pool);
+  const range = limits?.range;
   const rates = await rows(
     pool,
-    "SELECT play,option_key choice,odds,min_amount minimum,max_amount maximum,enabled FROM play_rules WHERE game='pc28'",
+    "SELECT play,option_key choice,odds,min_amount minimum,max_amount maximum,enabled FROM play_rules WHERE game=?",
+    [game],
   );
-  return catalog.flatMap((option) => {
-    const rate = rates.find(
-      (r) => r.play === option.play && r.choice === option.choice,
-    );
+  const byOption = new Map(rates.map((r) => [r.play + "/" + r.choice, r]));
+  const lookup = (option) => byOption.get(option.play + "/" + option.choice);
+  const book = options.flatMap((option) => {
+    const rate = lookup(option);
     if (!admin && !rate?.enabled) return [];
     if (range) {
       const [minimum, maximum] = range(rate.minimum, rate.maximum);
@@ -67,11 +37,153 @@ export async function pcBook(pool, admin = false) {
     }
     return [{ ...option, ...rate, enabled: !!rate?.enabled }];
   });
+  // 老客户端和管理端继续获取数组。聊天弹窗只读取登录会员的余额与指定期次可用额度。
+  if (!request || !limits) return book;
+  const { memberId, period } = request;
+  const [wallet] = await rows(
+    pool,
+    "SELECT w.balance,m.round_limit FROM members m LEFT JOIN wallets w ON w.member_id=m.id WHERE m.id=?",
+    [memberId],
+  );
+  const budget = period
+    ? await roundBudget(
+        pool,
+        memberId,
+        game,
+        period,
+        wallet?.round_limit ?? limits.round,
+      )
+    : null;
+  return {
+    rates: book,
+    // 目录展示价只供查看，不能作为可受理的报价或绕过限额校验。
+    ...(gameKey(game) === "cqssc"
+      ? {
+          catalog: options.map((option) => ({
+            ...option,
+            displayOdds: lookup(option)?.odds,
+          })),
+        }
+      : {}),
+    balance: Number(wallet?.balance ?? 0),
+    remainingCents: budget?.remainingCents ?? null,
+  };
+}
+
+/** 单项和批量编辑都只接受 1 至 100000 元，最多两位小数。 */
+function validLimit(v) {
+  return (
+    typeof v === "number" &&
+    v >= 1 &&
+    v <= 100000 &&
+    /^\d+(\.\d{1,2})?$/.test(String(v))
+  );
+}
+
+/** 只切换已定价玩法。锁定目标后重新核对管理员确认的变更数量，避免扩大操作范围。 */
+export async function setRuleStatus(
+  pool,
+  operator,
+  { game, enabled, expectedCount },
+) {
+  if (game !== "all") catalogFor(game);
+  check(
+    typeof enabled === "boolean" &&
+      Number.isSafeInteger(expectedCount) &&
+      expectedCount > 0,
+    "请选择要变更的玩法和状态",
+  );
+  const scope = " WHERE enabled=?" + (game === "all" ? "" : " AND game=?");
+  const args = game === "all" ? [!enabled] : [!enabled, game];
+  return transaction(pool, async (c) => {
+    const targets = await rows(
+      c,
+      "SELECT game,play,option_key FROM play_rules" + scope + " FOR UPDATE",
+      args,
+    );
+    check(
+      targets.length === expectedCount,
+      "玩法状态已变化，请刷新后重新确认",
+      409,
+    );
+    if (enabled)
+      check(
+        targets.every((r) => knownPcChoice(r.play, r.option_key, r.game)),
+        "包含未接入的玩法，请先核对配置",
+      );
+    const result = await rows(c, "UPDATE play_rules SET enabled=?" + scope, [
+      enabled,
+      ...args,
+    ]);
+    check(
+      result.affectedRows === expectedCount,
+      "玩法状态已变化，请刷新后重新确认",
+      409,
+    );
+    await rows(
+      c,
+      "INSERT INTO audit_events(operator_id,action_code,target_ref,changes) VALUES(?,?,?,?)",
+      [
+        operator,
+        enabled ? "批量开启玩法" : "批量关闭玩法",
+        game,
+        JSON.stringify({ enabled, count: targets.length }),
+      ],
+    );
+    return { count: targets.length };
+  });
+}
+
+/** 按明确范围锁定所有已配置玩法，单边修改有冲突时整批回滚，不影响赔率和启停。 */
+export async function setRuleLimits(
+  pool,
+  operator,
+  { game, minimum, maximum },
+) {
+  const all = game === "all";
+  if (!all) catalogFor(game);
+  check(minimum != null || maximum != null, "请至少填写一个限额");
+  check(
+    [minimum, maximum].every((v) => v == null || validLimit(v)),
+    "单注限额应为 1 至 100000 元，最多两位小数",
+  );
+  const scope = all ? "" : " WHERE game=?";
+  const args = all ? [] : [game];
+  return transaction(pool, async (c) => {
+    const rules = await rows(
+      c,
+      "SELECT min_amount,max_amount FROM play_rules" + scope + " FOR UPDATE",
+      args,
+    );
+    check(rules.length, "所选范围没有已配置的玩法");
+    check(
+      rules.every(
+        (r) =>
+          (minimum ?? Number(r.min_amount)) <=
+          (maximum ?? Number(r.max_amount)),
+      ),
+      "部分玩法的单注下限会超过上限，请调整金额或同时填写上下限",
+    );
+    await rows(
+      c,
+      "UPDATE play_rules SET min_amount=COALESCE(?,min_amount),max_amount=COALESCE(?,max_amount)" +
+        scope,
+      [minimum ?? null, maximum ?? null, ...args],
+    );
+    const count = rules.length;
+    await rows(
+      c,
+      "INSERT INTO audit_events(operator_id,action_code,target_ref,changes) VALUES(?,'批量修改单注限额',?,?)",
+      [operator, game, JSON.stringify({ minimum, maximum, count })],
+    );
+    return { count };
+  });
 }
 
 /** 校验精度并保存规则与审计。初次配置必须由管理员显式启用。 */
 export async function setPcRule(pool, operator, b) {
-  const item = byLabel.get(b.label);
+  const game = b.game === undefined ? "pc28" : b.game;
+  const item = catalogFor(game).find((v) => v.label === b.label);
   check(item && typeof b.enabled === "boolean", "玩法无效");
   check(
     typeof b.odds === "number" &&
@@ -80,28 +192,22 @@ export async function setPcRule(pool, operator, b) {
     "请填写有效赔率，最多四位小数",
   );
   check(
-    [b.minimum, b.maximum].every(
-      (v) =>
-        typeof v === "number" &&
-        v >= 1 &&
-        v <= 100000 &&
-        /^\d+(\.\d{1,2})?$/.test(String(v)),
-    ) && b.minimum <= b.maximum,
+    validLimit(b.minimum) && validLimit(b.maximum) && b.minimum <= b.maximum,
     "单注限额无效",
   );
   return transaction(pool, async (c) => {
     const values = [b.odds, b.minimum, b.maximum, b.enabled];
     await rows(
       c,
-      "INSERT INTO play_rules(game,play,option_key,odds,min_amount,max_amount,enabled) VALUES('pc28',?,?,?,?,?,?) ON DUPLICATE KEY UPDATE odds=?,min_amount=?,max_amount=?,enabled=?",
-      [item.play, item.choice, ...values, ...values],
+      "INSERT INTO play_rules(game,play,option_key,odds,min_amount,max_amount,enabled) VALUES(?,?,?,?,?,?,?) ON DUPLICATE KEY UPDATE odds=?,min_amount=?,max_amount=?,enabled=?",
+      [game, item.play, item.choice, ...values, ...values],
     );
     await rows(
       c,
-      "INSERT INTO audit_events(operator_id,action_code,target_ref,reason,changes) VALUES(?,'玩法配置',?,'调整加拿大PC28玩法',?)",
+      "INSERT INTO audit_events(operator_id,action_code,target_ref,reason,changes) VALUES(?,'玩法配置',?,'调整彩种玩法',?)",
       [
         operator,
-        "pc28/" + item.label,
+        game + "/" + item.label,
         JSON.stringify({
           odds: b.odds,
           min: b.minimum,
@@ -114,10 +220,11 @@ export async function setPcRule(pool, operator, b) {
   });
 }
 
-/** 正式 PC28 订单。按会员串行受理，重复请求在封盘后也能安全查询原回执。 */
+/** 正式房间订单。按会员串行受理，重复请求在封盘后也能安全查询原回执。 */
 export async function submitPcOrder(pool, user, b, live, now) {
   check(
-    b.game === "pc28" && ["chat", "selection"].includes(b.source),
+    (b.game === "pc28" && ["chat", "selection"].includes(b.source)) ||
+      (playsFor(b.game) && b.source === "chat"),
     "当前操作未开放",
     403,
   );
@@ -134,6 +241,7 @@ export async function submitPcOrder(pool, user, b, live, now) {
     Array.isArray(b.items) && b.items.length > 0 && b.items.length <= 100,
     "每单限 1 至 100 注",
   );
+  const byLabel = new Map(catalogFor(b.game).map((v) => [v.label, v]));
   const items = b.items.map((v) => {
     const option = byLabel.get(v?.label);
     check(
@@ -151,7 +259,7 @@ export async function submitPcOrder(pool, user, b, live, now) {
   const receipt = await transaction(pool, async (c) => {
     const [m] = await rows(
       c,
-      "SELECT state,rebate_percent FROM members WHERE id=? FOR UPDATE",
+      "SELECT state,rebate_percent,round_limit FROM members WHERE id=? FOR UPDATE",
       [user.id],
     );
     check(m?.state === "active", "账号不可用", 403);
@@ -190,24 +298,28 @@ export async function submitPcOrder(pool, user, b, live, now) {
     }
     const [g] = await rows(
       c,
-      "SELECT enabled,latest_draw_api,close_seconds FROM games WHERE game='pc28' LOCK IN SHARE MODE",
+      "SELECT enabled,latest_draw_api,close_seconds FROM games WHERE game=? LOCK IN SHARE MODE",
+      [b.game],
     );
-    check(g.enabled, "彩种已停用", 409);
+    check(g?.enabled, "彩种已停用", 409);
     const [p] = await rows(
       c,
-      "SELECT state,opens_at,closes_at,draw_at,site_generated FROM periods WHERE game='pc28' AND period=? LOCK IN SHARE MODE",
-      [b.period],
+      "SELECT state,opens_at,closes_at,draw_at,site_generated FROM periods WHERE game=? AND period=? LOCK IN SHARE MODE",
+      [drawGame(b.game), b.period],
     );
     check(
-      p && !p.site_generated && p.state === "open",
+      p &&
+        !p.site_generated &&
+        (p.state === "open" || (b.game === "ca3d" && p.state === "scheduled")),
       "本期未开盘或已封盘",
       409,
     );
     const rates = await rows(
       c,
-      "SELECT play,option_key,odds,min_amount,max_amount,enabled FROM play_rules WHERE game='pc28' LOCK IN SHARE MODE",
+      "SELECT play,option_key,odds,min_amount,max_amount,enabled FROM play_rules WHERE game=? LOCK IN SHARE MODE",
+      [b.game],
     );
-    const range = await betRange(c, true);
+    const { range, round } = await betLimits(c, true);
     for (const item of items) {
       const r = rates.find(
         (v) => v.play === item.play && v.option_key === item.choice,
@@ -223,12 +335,47 @@ export async function submitPcOrder(pool, user, b, live, now) {
       );
     }
     check(w, "可用余额不足");
+    await checkRoundLimit(
+      c,
+      user.id,
+      b.game,
+      b.period,
+      total,
+      m.round_limit ?? round,
+    );
+    // 加拿大 3D 复用正式期号，仅为订单外键保留本房间的排期，不复制开奖结果。
+    if (b.game === "ca3d") {
+      await rows(
+        c,
+        "INSERT INTO periods(game,period,opens_at,closes_at,draw_at,state) VALUES('ca3d',?,?,?,?,'open') ON DUPLICATE KEY UPDATE period=period",
+        [b.period, p.opens_at, p.closes_at, p.draw_at],
+      );
+      const [mirror] = await rows(
+        c,
+        "SELECT state,site_generated,draw_at FROM periods WHERE game='ca3d' AND period=? FOR UPDATE",
+        [b.period],
+      );
+      check(
+        !mirror.site_generated &&
+          mirror.state === "open" &&
+          +mirror.draw_at === +p.draw_at,
+        "本期期次冲突",
+        409,
+      );
+    }
     // 等待所有锁后重新核对时钟，不能凭客户端的倒计时或先前快照扣款。
-    const current = await live.cycles.forOrder(c, "pc28"),
+    const current = await live.cycles.forOrder(c, b.game),
       at = now();
     check(
       current?.feed &&
-        pcSource(g.latest_draw_api) &&
+        sourceUrl(
+          {
+            game: b.game,
+            latest_draw_api: g.latest_draw_api,
+            collection: { type: ids[gameKey(b.game)] },
+          },
+          "latest",
+        ) &&
         current.state === "open" &&
         current.period === b.period &&
         at >= +p.opens_at &&
@@ -254,15 +401,16 @@ export async function submitPcOrder(pool, user, b, live, now) {
     );
     const batch = await rows(
       c,
-      "INSERT INTO order_batches(member_id,request_key,game,period,source,created_at) VALUES(?,?,'pc28',?,?,?)",
-      [user.id, b.requestKey, b.period, b.source, new Date(at)],
+      "INSERT INTO order_batches(member_id,request_key,game,period,source,created_at) VALUES(?,?,?,?,?,?)",
+      [user.id, b.requestKey, b.game, b.period, b.source, new Date(at)],
     );
     const id = String(batch.insertId);
     await rows(
       c,
-      `INSERT INTO orders(batch_id,game,play,option_key,selection,odds_snapshot,rebate_snapshot,amount,state) VALUES ${items.map(() => "(?, 'pc28',?,?,JSON_ARRAY(?),?,?,?,'pending')").join(",")}`,
+      `INSERT INTO orders(batch_id,game,play,option_key,selection,odds_snapshot,rebate_snapshot,amount,state) VALUES ${items.map(() => "(?,?,?,?,JSON_ARRAY(?),?,?,?,'pending')").join(",")}`,
       items.flatMap((v) => [
         id,
+        b.game,
         v.play,
         v.choice,
         v.label,
@@ -278,6 +426,6 @@ export async function submitPcOrder(pool, user, b, live, now) {
     );
     return { batch: id, balance: Number(wallet.balance), total };
   });
-  live.refreshGame("pc28");
+  live.refreshGame(b.game);
   return receipt;
 }

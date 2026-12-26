@@ -1,3 +1,24 @@
+/** 新彩种先以停用、时段待确认状态保存，避免套用其他彩种的运营时段或接口。 */
+export function newGameDraft() {
+  return {
+    game: "",
+    status: "停用",
+    cycleSeconds: 180,
+    collection: {
+      digits: 3,
+      delay: 5,
+      numbering: "serial",
+      breakStart: "",
+      breakEnd: "",
+    },
+    seconds: 30,
+    schedule: { mode: "pending", zone: "Asia/Shanghai", start: "", end: "" },
+    officialDrawUrl: "",
+    latestDrawApi: "",
+    datedDrawApi: "",
+  };
+}
+
 /** 仅允许公开的 HTTP 或 HTTPS 查询链接。 */
 export function parseDrawUrl(value) {
   const text = value?.trim() || "";
@@ -51,4 +72,34 @@ export function stats(rows) {
     prize: sum(settled, "prize"),
     net: sum(settled, "prize") - sum(settled, "amount"),
   };
+}
+
+/** 全部正式注单先按会员分组，列表筛选和分页不影响累计输赢。 */
+export function memberRows({ members, orders, tasks }, today = dateOf()) {
+  const byMember = new Map(),
+    paused = new Map();
+  for (const order of orders) {
+    if (!byMember.has(order.member)) byMember.set(order.member, []);
+    byMember.get(order.member).push(order);
+  }
+  for (const task of tasks) {
+    if (task.status === "已停押")
+      paused.set(task.member, (paused.get(task.member) || 0) + 1);
+  }
+  return members.map((m) => {
+    const history = byMember.get(m.member) || [];
+    const { pending, net } = stats(history);
+    return {
+      ...m,
+      agentLogin: m.agentLogin === null ? "未绑定" : m.agentLogin,
+      pending,
+      paused: paused.get(m.member) || 0,
+      today: stats(
+        history.filter(
+          (o) => o.finished?.slice(0, 10).replaceAll("/", "-") === today,
+        ),
+      ).net,
+      totalNet: net,
+    };
+  });
 }

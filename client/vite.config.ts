@@ -23,6 +23,17 @@ export default defineConfig(({ mode }) => {
   };
   return {
     plugins: [vue()],
+    build: {
+      rollupOptions: {
+        output: {
+          // 烧瓶角标可独立替换，其他资源保留默认的内容哈希。
+          assetFileNames: (asset) =>
+            asset.names.includes("flask.png")
+              ? "assets/flask.png"
+              : "assets/[name]-[hash][extname]",
+        },
+      },
+    },
     base: env.VITE_BASE_PATH || "./",
     server: {
       host: env.VITE_HOST || "0.0.0.0",

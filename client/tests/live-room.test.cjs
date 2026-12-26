@@ -76,7 +76,20 @@ test("群事件按稳定编号去重、撤单、维护三期和百条限制", ()
     live.mergeRoom(s, { seq: 3, removed: "bet1" }).messages.length,
     99,
   );
-  assert.equal(live.mergeRoom(s, { seq: 4, period: 7 }).messages.length, 0);
+  let next = s;
+  for (const period of [5, 6, 7, 8]) {
+    next = live.mergeRoom(next, {
+      seq: period,
+      period,
+      messages: [
+        { type: "start", id: "start" + period, period, at: period * 10 },
+      ],
+    });
+  }
+  assert.deepEqual(
+    next.messages.map((m) => m.period),
+    [5, 6, 7, 8],
+  );
 });
 
 test("重连从最后序号补发，切换彩种复用同一 WSS 连接", async () => {
@@ -247,4 +260,146 @@ test("换期与重连时保留最近三期测试记录，按期开盘后显示�
   timeline(state.messages, 68000);
   assert.equal(timeline(ordered, 68001).visible.length, 14);
   assert.equal(timeline(ordered, 69000).visible.length, 14);
+});
+
+test("仅测试流显示头像角标，保留真实会员头像和昵称", () => {
+  const start = { type: "start", period: "1", at: 1, id: "start" };
+  const real = { type: "bet", period: "1", at: 2, id: "real", name: "***888" };
+  const extra = { ...real, at: 3, id: "test", name: "模拟123", avatar: 12 };
+  const merged = live.mergeBets({ messages: [start, real] }, [extra]);
+  assert.equal(merged[1], real);
+  assert.equal(merged[1].generated, undefined);
+  assert.equal(merged[2].generated, true);
+  assert.equal(merged[2].avatar, 12);
+  assert.equal(merged[2].name, "***123");
+  assert.equal(extra.name, "模拟123");
+});
+
+test("连续换期、补发和重连均只留当前期与三个历史期，停用时只留三期", () => {
+  let state = { ...snapshot, period: null };
+  const all = [];
+  for (let i = 1; i <= 500; i++) {
+    const period = "S" + String(i * 7).padStart(6, "0");
+    const messages = ["start", "bet", "stop", "draw"].map((type, n) => ({
+      id: type + period,
+      period,
+      type,
+      at: i * 10 + n,
+    }));
+    all.push(...messages);
+    state = live.mergeRoom(state, { seq: i + 1, period, messages });
+    assert.equal(state.messages.length, Math.min(i, 4) * 4);
+  }
+  const keys = (ms) => ms.map((m) => m.id);
+  const expected = keys(all.slice(-16));
+  assert.deepEqual(keys(state.messages), expected);
+  state = live.mergeRoom(state, { seq: 502, messages: all.slice(0, 8) });
+  assert.deepEqual(keys(state.messages), expected);
+  const replay = live.mergeRoom(snapshot, {
+    seq: 503,
+    replace: true,
+    period: state.period,
+    messages: all,
+  });
+  assert.deepEqual(keys(replay.messages), expected);
+  assert.deepEqual(
+    keys(live.mergeRoom(replay, { seq: 504, period: null }).messages),
+    keys(all.slice(-12)),
+  );
+});
+test("测试消息按期清理，每期只留最近一百条", () => {
+  const messages = Array.from({ length: 6 * 120 }, (_, i) => ({
+    type: "bet",
+    period: String(Math.floor(i / 120)),
+    at: i,
+    id: String(i),
+  }));
+  const kept = live.trimRoomHistory(messages, "5", true);
+  assert.equal(kept.length, 400);
+  assert.equal(kept[0].id, "260");
+  assert.deepEqual(
+    [...new Set(kept.map((m) => m.period))],
+    ["2", "3", "4", "5"],
+  );
+});
+
+test("开奖卡片可见并完成派奖才开始轮播，补发与测试动态不重播", () => {
+  const rotate = live.winnerRotation();
+  const draw = { type: "draw", period: "002", at: 1000 };
+  const winners = [
+    { name: "***111", prize: "90.00" },
+    { name: "***222", prize: "12.34" },
+  ];
+  const awards = { period: "002", winners };
+  assert.equal(rotate("a", awards, [], 1000), undefined);
+  assert.equal(
+    rotate("a", { ...awards, winners: null }, [draw], 3000),
+    undefined,
+  );
+  const patch = live.mergeRoom(snapshot, {
+    replace: true,
+    seq: 2,
+    messages: [draw],
+    awards,
+  });
+  const run = rotate("a", patch.awards, [draw], 4000);
+  assert.deepEqual(live.activeWinner(run, 4000), winners[0]);
+  assert.deepEqual(
+    live.activeWinner(rotate("a", awards, [draw], 7000), 7000),
+    winners[1],
+  );
+  assert.equal(live.activeWinner(run, 10000).simulated, true);
+  assert.equal(live.activeWinner(run, 34000), undefined);
+  assert.equal(
+    live.activeWinner(live.winnerRotation()("a", awards, [draw], 90000), 90000),
+    undefined,
+  );
+});
+
+test("真实中奖优先，模拟气泡补足十条并避开真实昵称", () => {
+  const draw = { type: "draw", period: "100", at: 5000 };
+  const rotate = live.winnerRotation();
+  const run = rotate("a", { period: "100", winners: [] }, [draw], 5000);
+  assert.equal(run.rows.length, 10);
+  assert.equal(new Set(run.rows.map((w) => w.name)).size, 10);
+  assert.ok(run.rows.every((w) => /^\*{3}\d{3}$/.test(w.name)));
+  assert.ok(
+    run.rows.every(
+      (w, i) => w.simulated && (!i || +w.prize <= +run.rows[i - 1].prize),
+    ),
+  );
+  assert.equal(live.activeWinner(run, 35000), undefined);
+  for (const count of [1, 9, 10]) {
+    // 复用同一期模拟昵称，强制触发重名处理。
+    const winners = run.rows
+      .slice(0, count)
+      .map(({ name }) => ({ name, prize: "1.00" }));
+    const mixed = live.winnerRotation()(
+      "a",
+      { period: "100", winners },
+      [draw],
+      5000,
+    );
+    assert.equal(mixed.rows.length, 10);
+    assert.deepEqual(mixed.rows.slice(0, count), winners);
+    assert.ok(mixed.rows.slice(count).every((w) => w.simulated));
+    assert.equal(new Set(mixed.rows.map((w) => w.name)).size, 10);
+    assert.equal(winners.length, count);
+  }
+});
+
+test("大倒计时省略零小时，最后 60 秒只显示秒数，顶栏保持原有格式", () => {
+  for (const [seconds, value] of [
+    [0, "0"],
+    [59, "59"],
+    [60, "60"],
+    [61, "01:01"],
+    [184, "03:04"],
+    [3599, "59:59"],
+    [3600, "01:00:00"],
+    [90001, "25:00:01"],
+  ])
+    assert.equal(live.roomCountdown(seconds, true), value);
+  assert.equal(live.roomCountdown(60), "01:00");
+  assert.equal(live.roomCountdown(184), "03:04");
 });

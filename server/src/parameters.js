@@ -1,14 +1,20 @@
+import { parsePaymentAddress } from "./payment-address.js";
 import { check, rows, transaction } from "./core.js";
 
 const platformKeys = ["platform.name", "platform.line", "platform.serviceUrl"];
-const amountKeys = [
-  "bet.min",
-  "bet.max",
-  "withdraw.min",
-  "withdraw.max",
-  "withdraw.daily",
-];
-const builtins = new Set([...platformKeys, ...amountKeys]);
+const withdrawalKeys = ["withdraw.min", "withdraw.max", "withdraw.daily"];
+const betKeys = ["bet.min", "bet.max", "bet.round"];
+const amountKeys = [...betKeys, ...withdrawalKeys];
+const callbackKey = "payment.callbackUrl";
+const builtins = new Set([...platformKeys, ...amountKeys, callbackKey]);
+
+/** 只用全局参数确定新订单的回调根地址，留空时可继续使用线下充值。 */
+export async function paymentOrigin(c, lock = false) {
+  const value = (
+    await read(c, [callbackKey], lock ? "LOCK IN SHARE MODE" : "")
+  )[callbackKey];
+  return value ? parsePaymentAddress(value, "支付回调域名").origin : "";
+}
 const fields =
   "param_key AS `key`,param_name name,group_tag tag,remark,revision,DATE_FORMAT(updated_at+INTERVAL 8 HOUR,'%Y-%m-%d %H:%i:%s') updated";
 
@@ -64,14 +70,21 @@ function cents(value) {
   return BigInt(n) * 100n + BigInt(d.padEnd(2, "0"));
 }
 
-/** 仅允许正金额，日限额空值表示未启用。锁住成对参数，避免并发修改引入倒置区间。 */
+/** 会员与全局限注共用定点金额格式，避免 MySQL 对额外小数位自动舍入。 */
+export function validateAmount(value) {
+  check(
+    typeof value === "string" &&
+      /^(?:0|[1-9]\d{0,12})(?:\.\d{1,2})?$/.test(value) &&
+      cents(value) > 0n,
+    "请输入正数金额，最多两位小数",
+  );
+}
+
+/** 仅允许正金额，每轮限注和提现日限额的空值表示未启用。锁住成对参数，避免并发修改引入倒置区间。 */
 async function validate(c, key, value) {
   if (amountKeys.includes(key)) {
-    if (key === "withdraw.daily" && !value) return;
-    check(
-      /^(?:0|[1-9]\d{0,12})(?:\.\d{1,2})?$/.test(value) && cents(value) > 0n,
-      "请输入正数金额，最多两位小数",
-    );
+    if (["withdraw.daily", "bet.round"].includes(key) && !value) return;
+    validateAmount(value);
     const p = await read(c, amountKeys, "FOR UPDATE");
     p[key] = value;
     check(
@@ -131,6 +144,8 @@ export async function saveParameter(
   );
   check(Number.isSafeInteger(revision) && revision >= 0, "参数版本无效");
   if (builtins.has(key)) value = value.trim();
+  if (key === callbackKey && value)
+    value = parsePaymentAddress(value, "支付回调域名").origin;
   return transaction(pool, async (c) => {
     await validate(c, key, value);
     const args = [name.trim(), value, tag.trim(), remark.trim(), key];
@@ -167,22 +182,59 @@ export async function saveParameter(
   });
 }
 
-/** 全局范围与各玩法原有限额取交集。 */
-export async function betRange(c, lock = false) {
-  const p = await read(
+/** 单注取全局与玩法限额的交集，受理时同时锁住每轮限注。 */
+export async function betLimits(c, lock = false) {
+  const p = await read(c, betKeys, lock ? "LOCK IN SHARE MODE" : "");
+  return {
+    range: (min, max) => [
+      Math.max(+min, +p["bet.min"]).toFixed(2),
+      Math.min(+max, +p["bet.max"]).toFixed(2),
+    ],
+    round: p["bet.round"],
+  };
+}
+
+/** 选号报价和扣款校验共用同一累计口径。未限制时省略订单查询。 */
+export async function roundBudget(c, memberId, game, period, limit) {
+  if (!limit) return null;
+  const [row] = await rows(
     c,
-    ["bet.min", "bet.max"],
-    lock ? "LOCK IN SHARE MODE" : "",
+    `SELECT COALESCE(SUM(o.amount),0) AS used_amount
+    FROM order_batches b JOIN orders o ON o.batch_id=b.id
+    WHERE b.member_id=? AND b.game=? AND b.period=? AND o.state<>'cancelled'`,
+    [memberId, game, period],
   );
-  return (min, max) => [
-    Math.max(+min, +p["bet.min"]).toFixed(2),
-    Math.min(+max, +p["bet.max"]).toFixed(2),
-  ];
+  const used = String(row.used_amount);
+  const remaining = cents(limit) - cents(used);
+  return { used, remainingCents: Number(remaining > 0n ? remaining : 0n) };
+}
+
+/** 必须在会员行锁内、重复请求返回之后调用。跨入口合计有效子单，避免分单绕过限额。 */
+export async function checkRoundLimit(
+  c,
+  memberId,
+  game,
+  period,
+  totalCents,
+  limit,
+) {
+  const budget = await roundBudget(c, memberId, game, period, limit);
+  if (!budget) return;
+  check(
+    totalCents <= budget.remainingCents,
+    "已达到每轮最大限注 " +
+      limit +
+      " 元，本期已下注 " +
+      budget.used +
+      " 元，本次 " +
+      (totalCents / 100).toFixed(2) +
+      " 元，请减少下注金额",
+  );
 }
 
 /** 在会员行锁内按申请日合计。created_at 使用 MySQL 会话本地时间，按当前时差折回北京时间零点。 */
 export async function checkWithdrawal(c, id, value) {
-  const p = await read(c, amountKeys.slice(2), "LOCK IN SHARE MODE");
+  const p = await read(c, withdrawalKeys, "LOCK IN SHARE MODE");
   check(
     cents(value) >= cents(p["withdraw.min"]) &&
       cents(value) <= cents(p["withdraw.max"]),

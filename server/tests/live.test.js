@@ -1,7 +1,7 @@
 import { startLottery } from "../src/lottery-runtime.js";
 import { gameMonitor } from "../src/monitor.js";
 import { createServer } from "node:http";
-import { createRoomFixture } from "./room-fixture.js";
+import { createRoomFixture } from "../src/room-fixture.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { once } from "node:events";
@@ -18,7 +18,7 @@ test(
   async (t) => {
     const socketPath = process.env.TEST_MYSQL_SOCKET;
     assert.match(socketPath || "", /^\/tmp\/cq3d\.[a-zA-Z0-9]+\/mysql\.sock$/);
-    process.env.NODE_ENV = "development";
+    process.env.NODE_ENV = "production";
     const pool = mysql.createPool({
       socketPath,
       database: "upgraded",
@@ -33,7 +33,7 @@ test(
     let now = 10000;
     const fixture = createRoomFixture(pool, () => now);
     const app = createApp(pool, undefined, () => now, fixture);
-    const worker = await startLottery(pool, () => now);
+    const worker = await startLottery(pool, () => now, false);
 
     const server = createServer(app);
     const live = app.locals.live;
@@ -90,7 +90,9 @@ test(
       assert.equal(res.status, 200, op);
       return res.json();
     }
-    function open(i, site = origin) {
+    // 模拟生产反向代理，外部页面为 HTTPS，内部连接使用回环端口。
+    const secureOrigin = "https://" + host;
+    function open(i, site = secureOrigin) {
       const ws = new WebSocket("ws://" + host + "/api/room/live", {
         origin: site,
         headers: { cookie: cookie(i) },
@@ -101,7 +103,8 @@ test(
       return ws;
     }
     for (const [i, site] of [
-      [-1, origin],
+      [-1, secureOrigin],
+      [0, origin],
       [0, "https://invalid.example"],
     ]) {
       const bad = open(i, site);
@@ -206,6 +209,7 @@ test(
       .map((ws) => wait(ws, (p) => p.feed?.message));
     const [one, two] = await Promise.all(both);
     assert.deepEqual(one, two);
+    assert.match(one.feed.message.name, /^模拟[0-9]{3}$/);
     assert.equal(one.feed.message.cents, 1000);
     assert.equal(one.feed.message.type, "bet");
     assert.equal(one.feed.message.period, a.period);

@@ -52,3 +52,56 @@ test("旧缓存、手动覆盖、无效值及恢复默认", () => {
   for (const end of ["09:00", "25:00", ""])
     assert.throws(() => normalizeSchedule(game, { ...row.schedule, end }));
 });
+
+import { newGameDraft } from "../src/model.js";
+test("新增彩种默认停用，允许待确认和自定义时段", () => {
+  const draft = newGameDraft();
+  assert.equal(draft.status, "停用");
+  assert.equal(draft.latestDrawApi, "");
+  draft.game = "测试彩种";
+  assert.equal(normalizeSchedule(draft.game, draft.schedule).mode, "pending");
+  assert.throws(() => scheduleFor(draft.game), /暂无内置时段/);
+  Object.assign(draft.schedule, {
+    mode: "custom",
+    start: "18:00",
+    end: "04:00",
+  });
+  assert.equal(normalizeSchedule(draft.game, draft.schedule).start, "18:00");
+  assert.equal(newGameDraft().schedule.mode, "pending");
+});
+test("重庆时时彩两段运营窗口", () => {
+  for (const [time, result] of [
+    ["00:09", "非运营时段"],
+    ["00:10", "运营中"],
+    ["03:10", "休市"],
+    ["07:09", "休市"],
+    ["07:10", "运营中"],
+    ["23:50", "非运营时段"],
+  ])
+    assert.equal(
+      state("重庆时时彩", "2026-12-25T" + time + ":00+08:00"),
+      result,
+    );
+});
+
+test("自定义彩种从采集配置读取休市起止", () => {
+  const row = {
+    game: "新彩种",
+    status: "启用",
+    schedule: {
+      mode: "custom",
+      start: "08:00",
+      end: "10:00",
+      zone: "Asia/Shanghai",
+    },
+    collection: { breakStart: "09:00", breakEnd: "09:20" },
+  };
+  assert.equal(
+    operatingState(row, Date.parse("2026-12-25T09:00:00+08:00")),
+    "休市",
+  );
+  assert.equal(
+    operatingState(row, Date.parse("2026-12-25T09:20:00+08:00")),
+    "运营中",
+  );
+});

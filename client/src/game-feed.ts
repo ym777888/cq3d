@@ -32,6 +32,7 @@ export function provideGameFeed(activeGame: () => string) {
         if (!game) return;
         enableAudio();
         const cues = roomCues(() => Date.now() + clock.offset, playCue);
+        let lastDraws = "";
         const leave = followRoom(
           game,
           (next, serverTime) => {
@@ -52,14 +53,21 @@ export function provideGameFeed(activeGame: () => string) {
                     .replace("T", " ")
                     .replaceAll("-", "/"),
                 }));
-              store.draws = [
-                ...draws.reverse(),
-                ...store.draws.filter(
-                  (r) =>
-                    r.game !== game ||
-                    !draws.some((d) => d.period === r.period),
-                ),
-              ];
+              // 聊天消息不应反复重建走势图。只在开奖内容变化时更新，保留账户快照已有深度和 90 期走势。
+              const signature = JSON.stringify(draws);
+              if (draws.length && signature !== lastDraws) {
+                const previous = store.draws.filter((d) => d.game === game);
+                const incoming = new Set(draws.map((d) => d.period));
+                const recent = [
+                  ...draws.reverse(),
+                  ...previous.filter((d) => !incoming.has(d.period)),
+                ];
+                store.draws = [
+                  ...recent.slice(0, Math.max(90, previous.length)),
+                  ...store.draws.filter((d) => d.game !== game),
+                ];
+              }
+              lastDraws = signature;
             }
             snapshot.value = next;
             cues.update(next);

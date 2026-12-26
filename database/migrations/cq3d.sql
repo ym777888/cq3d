@@ -7,7 +7,11 @@ CREATE PROCEDURE cq3d_apply_schema_updates()
 SQL SECURITY INVOKER
 BEGIN
   DECLARE v INT DEFAULT 0;
-  DECLARE latest INT DEFAULT 20;
+  DECLARE latest INT DEFAULT 28;
+  DECLARE has_versions INT DEFAULT 1;
+  DECLARE version_count INT DEFAULT 0;
+  DECLARE first_version INT DEFAULT 0;
+  DECLARE target_error VARCHAR(128);
   DECLARE lock_name VARCHAR(64);
   DECLARE acquired INT DEFAULT 0;
   DECLARE old_engine VARCHAR(64) DEFAULT @@SESSION.default_storage_engine;
@@ -25,11 +29,14 @@ BEGIN
   END IF;
   SET SESSION default_storage_engine = InnoDB;
 
-  -- 仅接管空库或带连续项目版本记录的库，防止误选库后写入初始数据。
-  IF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE() AND table_name='schema_versions') THEN
-    SELECT COALESCE(MAX(version_no),0) INTO v FROM schema_versions;
-    IF v > latest OR (SELECT COUNT(*) FROM schema_versions) <> v
-       OR EXISTS (SELECT 1 FROM schema_versions WHERE version_no < 1) THEN
+  -- 直接读取目标库的版本记录。只兜底处理表不存在，权限不足、列名错误等保留原始错误。
+  BEGIN
+    DECLARE CONTINUE HANDLER FOR 1146 SET has_versions = 0;
+    SELECT COALESCE(MAX(version_no),0),COUNT(*),COALESCE(MIN(version_no),0)
+      INTO v,version_count,first_version FROM schema_versions;
+  END;
+  IF has_versions = 1 THEN
+    IF v > latest OR version_count <> v OR (version_count > 0 AND first_version <> 1) THEN
       SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='数据库版本超前或不连续，已停止升级';
     END IF;
     IF v < 2 AND EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE()
@@ -41,7 +48,8 @@ BEGIN
       SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='缺少项目核心结构，请核对数据库和版本';
     END IF;
   ELSEIF EXISTS (SELECT 1 FROM information_schema.tables WHERE table_schema=DATABASE()) THEN
-    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT='非空库缺少 schema_versions，请核对目标库';
+    SET target_error = CONCAT('目标库 [',DATABASE(),'] 非空且缺少 schema_versions，已停止升级');
+    SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT=target_error;
   END IF;
 
   -- 仅允许 MySQL 5.7 对已迁移到 18 的兼容库继续升级，避免解析旧版窗口函数。
@@ -667,6 +675,242 @@ BEGIN
       ('withdraw.daily','每日提现限额','','提现','每位会员按北京时间申请日累计待审及已通过金额，留空不限',NULL)
     ON DUPLICATE KEY UPDATE revision=revision;
     INSERT INTO schema_versions(version_no) VALUES (20);
+  END IF;
+
+  -- version 21
+  IF v < 21 THEN
+    CREATE TABLE IF NOT EXISTS payment_channels (
+      code VARCHAR(24) CHARACTER SET ascii PRIMARY KEY,
+      name VARCHAR(40) NOT NULL,
+      enabled TINYINT UNSIGNED NOT NULL DEFAULT 0,
+      settings JSON,
+      revision INT UNSIGNED NOT NULL DEFAULT 1
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    INSERT INTO payment_channels(code,name,enabled) VALUES
+      ('offline','线下充值',1),('wutong','通道 1 · 梧桐支付',0)
+      ON DUPLICATE KEY UPDATE revision=revision;
+    -- 单次 ALTER 一并建立订单和流水唯一约束，旧充提的支付字段均为 NULL。
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='fund_requests' AND column_name='payment_order') THEN
+      ALTER TABLE fund_requests
+        ADD payment_order CHAR(20) CHARACTER SET ascii COLLATE ascii_bin UNIQUE,
+        ADD payment_snapshot JSON,
+        ADD payment_trade VARCHAR(200) CHARACTER SET ascii COLLATE ascii_bin UNIQUE;
+    END IF;
+    -- 5.7 不支持 CHECK DDL。8.x 把版本 19 的人工审核人约束扩展为在线凭流水、线下凭审核人。
+    IF EXISTS (SELECT 1 FROM information_schema.table_constraints WHERE table_schema=DATABASE() AND table_name='fund_requests' AND constraint_name='fund_requests_chk_2' AND constraint_type='CHECK') THEN
+      SET @payment_check='ALTER TABLE fund_requests DROP CHECK fund_requests_chk_2, ADD CONSTRAINT fund_review_source CHECK ((payment_order IS NULL AND (state=''pending'')=(reviewer_id IS NULL)) OR (payment_order IS NOT NULL AND kind=''deposit'' AND reviewer_id IS NULL AND (state=''approved'')=(payment_trade IS NOT NULL)))';
+      PREPARE payment_stmt FROM @payment_check;
+      EXECUTE payment_stmt;
+      DEALLOCATE PREPARE payment_stmt;
+    END IF;
+    INSERT INTO schema_versions(version_no) VALUES (21);
+  END IF;
+
+  -- version 22
+  IF v < 22 THEN
+    -- 仅保留升级前的站点用于核对，不复制商户凭据。运行时只读取全局参数。
+    CREATE TABLE IF NOT EXISTS payment_site_history (
+      channel_code VARCHAR(24) CHARACTER SET ascii PRIMARY KEY,
+      previous_site TEXT NOT NULL
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_bin;
+    INSERT INTO payment_site_history(channel_code,previous_site)
+      SELECT code,JSON_UNQUOTE(JSON_EXTRACT(settings,'$.site')) FROM payment_channels
+      WHERE JSON_TYPE(JSON_EXTRACT(settings,'$.site'))='STRING'
+      ON DUPLICATE KEY UPDATE previous_site=previous_site;
+    -- 多个旧域名时禁止猜测，留待管理员确认。保留已经存在的同名参数。
+    INSERT INTO global_parameters(param_key,param_name,param_value,group_tag,remark)
+      SELECT 'payment.callbackUrl','支付回调域名',
+        IF(COUNT(DISTINCT previous_site)=1,MIN(previous_site),''),
+        '支付','所有在线通道共用，填写含协议的会员站点根地址，留空暂停新在线充值'
+      FROM payment_site_history WHERE previous_site<>''
+      ON DUPLICATE KEY UPDATE revision=revision;
+    UPDATE payment_channels SET settings=JSON_REMOVE(settings,'$.site'),revision=revision+1
+      WHERE JSON_CONTAINS_PATH(settings,'one','$.site')=1;
+    INSERT INTO schema_versions(version_no) VALUES (22);
+  END IF;
+
+  -- version 23
+  IF v < 23 THEN
+    -- 兼容 MySQL 5.7 的存储过程解析。每项直接绑定赔率，已有配置不覆盖。
+    INSERT INTO play_rules(game,play,option_key,odds,min_amount,max_amount,enabled)
+    SELECT g.game,p.play,p.choice,p.odds,1,100000,1
+    FROM games g CROSS JOIN (
+      SELECT '第一球' AS play,'0' AS choice,8 AS odds
+      UNION ALL SELECT '第一球','1',8
+      UNION ALL SELECT '第一球','2',8
+      UNION ALL SELECT '第一球','3',8
+      UNION ALL SELECT '第一球','4',8
+      UNION ALL SELECT '第一球','5',8
+      UNION ALL SELECT '第一球','6',8
+      UNION ALL SELECT '第一球','7',8
+      UNION ALL SELECT '第一球','8',8
+      UNION ALL SELECT '第一球','9',8
+      UNION ALL SELECT '第一球','大',1.99
+      UNION ALL SELECT '第一球','小',1.99
+      UNION ALL SELECT '第一球','单',1.99
+      UNION ALL SELECT '第一球','双',1.99
+      UNION ALL SELECT '第二球','0',8
+      UNION ALL SELECT '第二球','1',8
+      UNION ALL SELECT '第二球','2',8
+      UNION ALL SELECT '第二球','3',8
+      UNION ALL SELECT '第二球','4',8
+      UNION ALL SELECT '第二球','5',8
+      UNION ALL SELECT '第二球','6',8
+      UNION ALL SELECT '第二球','7',8
+      UNION ALL SELECT '第二球','8',8
+      UNION ALL SELECT '第二球','9',8
+      UNION ALL SELECT '第二球','大',1.99
+      UNION ALL SELECT '第二球','小',1.99
+      UNION ALL SELECT '第二球','单',1.99
+      UNION ALL SELECT '第二球','双',1.99
+      UNION ALL SELECT '第三球','0',8
+      UNION ALL SELECT '第三球','1',8
+      UNION ALL SELECT '第三球','2',8
+      UNION ALL SELECT '第三球','3',8
+      UNION ALL SELECT '第三球','4',8
+      UNION ALL SELECT '第三球','5',8
+      UNION ALL SELECT '第三球','6',8
+      UNION ALL SELECT '第三球','7',8
+      UNION ALL SELECT '第三球','8',8
+      UNION ALL SELECT '第三球','9',8
+      UNION ALL SELECT '第三球','大',1.99
+      UNION ALL SELECT '第三球','小',1.99
+      UNION ALL SELECT '第三球','单',1.99
+      UNION ALL SELECT '第三球','双',1.99
+      UNION ALL SELECT '独胆','0',3.03
+      UNION ALL SELECT '独胆','1',3.03
+      UNION ALL SELECT '独胆','2',3.03
+      UNION ALL SELECT '独胆','3',3.03
+      UNION ALL SELECT '独胆','4',3.03
+      UNION ALL SELECT '独胆','5',3.03
+      UNION ALL SELECT '独胆','6',3.03
+      UNION ALL SELECT '独胆','7',3.03
+      UNION ALL SELECT '独胆','8',3.03
+      UNION ALL SELECT '独胆','9',3.03
+      UNION ALL SELECT '跨度','0',71
+      UNION ALL SELECT '跨度','1',15
+      UNION ALL SELECT '跨度','2',8
+      UNION ALL SELECT '跨度','3',6.1
+      UNION ALL SELECT '跨度','4',5.5
+      UNION ALL SELECT '跨度','5',5.2
+      UNION ALL SELECT '跨度','6',5.5
+      UNION ALL SELECT '跨度','7',6.1
+      UNION ALL SELECT '跨度','8',8
+      UNION ALL SELECT '跨度','9',15
+      UNION ALL SELECT '总和/龙虎','总和大',1.99
+      UNION ALL SELECT '总和/龙虎','总和小',1.99
+      UNION ALL SELECT '总和/龙虎','总和单',1.99
+      UNION ALL SELECT '总和/龙虎','总和双',1.99
+      UNION ALL SELECT '总和/龙虎','龙',1.99
+      UNION ALL SELECT '总和/龙虎','虎',1.98
+      UNION ALL SELECT '总和/龙虎','和',9
+      UNION ALL SELECT '3连','豹子',60
+      UNION ALL SELECT '3连','顺子',13
+      UNION ALL SELECT '3连','对子',2.8
+      UNION ALL SELECT '3连','半顺',2
+      UNION ALL SELECT '3连','杂六',2.2
+    ) p
+    LEFT JOIN play_rules r ON r.game=g.game AND r.play=p.play AND r.option_key=p.choice
+    WHERE g.game IN ('ca3d','bingo','fc3d','pl3') AND r.game IS NULL;
+    INSERT INTO schema_versions(version_no) VALUES (23);
+  END IF;
+
+  -- version 24
+  IF v < 24 THEN
+    -- 每轮限注按会员、彩种和正式期号合计。留空维持升级前的受理范围。
+    INSERT INTO global_parameters(param_key,param_name,param_value,group_tag,remark)
+      VALUES('bet.round','每轮限注','','投注','每位会员同一彩种同一期累计有效投注金额，含本次整单，留空不限')
+      ON DUPLICATE KEY UPDATE revision=revision;
+    IF NOT EXISTS (SELECT 1 FROM information_schema.statistics WHERE table_schema=DATABASE()
+        AND table_name='order_batches' AND index_name='idx_member_game_period') THEN
+      ALTER TABLE order_batches ADD INDEX idx_member_game_period(member_id,game,period);
+    END IF;
+    INSERT INTO schema_versions(version_no) VALUES (24);
+  END IF;
+
+  -- version 25
+  IF v < 25 THEN
+    -- NULL 沿用全局每轮限注，不把全局值复制给存量会员。
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE()
+        AND table_name='members' AND column_name='round_limit') THEN
+      ALTER TABLE members ADD COLUMN round_limit DECIMAL(15,2) NULL DEFAULT NULL COMMENT '会员每轮限注，空值沿用全局';
+    END IF;
+    INSERT INTO schema_versions(version_no) VALUES (25);
+  END IF;
+
+  -- version 26
+  IF v < 26 THEN
+    -- 保留旧分类，仅取消新增彩种的分类要求。MySQL 5.7 不解析 DROP CHECK。
+    ALTER TABLE games MODIFY family ENUM('PC28','3D') NULL DEFAULT NULL;
+    /*!80016
+    IF EXISTS (SELECT 1 FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND table_name='draw_results' AND constraint_name='draw_results_chk_1') THEN
+      ALTER TABLE draw_results DROP CHECK draw_results_chk_1;
+    END IF;
+    */
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='draw_results' AND column_name='digits' AND character_maximum_length=3) THEN
+      ALTER TABLE draw_results MODIFY digits VARCHAR(5) NOT NULL;
+    END IF;
+    ALTER TABLE lottery_fetch_logs MODIFY digits VARCHAR(5) NULL;
+    /*!80016
+    IF NOT EXISTS (SELECT 1 FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND table_name='draw_results' AND constraint_name='chk_digits_v26') THEN
+      ALTER TABLE draw_results ADD CONSTRAINT chk_digits_v26 CHECK(digits REGEXP '^([0-9]{3}|[0-9]{5})$');
+    END IF;
+    */
+    UPDATE games SET hours_mode='reference',hours_zone='Asia/Shanghai',opens_local='00:10:00',closes_local='23:50:00',cycle_seconds=1200
+      WHERE title='重庆时时彩' AND hours_mode='pending' AND cycle_seconds=180 AND enabled=0;
+    INSERT INTO schema_versions(version_no) VALUES (26);
+  END IF;
+
+  -- version 27
+  IF v < 27 THEN
+    -- 采集配置独立于玩法。存量正式彩种固定核对原供应商编号，新彩种从接口读取。
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='games' AND column_name='draw_config') THEN
+      ALTER TABLE games ADD COLUMN draw_config JSON NULL COMMENT '采集位数、期号规则、休市及查询延迟';
+    END IF;
+    UPDATE games SET draw_config=JSON_OBJECT(
+      'type',CASE WHEN title='重庆时时彩' THEN '4' WHEN game IN ('pc28','ca3d') THEN '130'
+        WHEN game='bingo' THEN '136' WHEN game='fc3d' THEN '21' WHEN game='pl3' THEN '25' ELSE '' END,
+      'digits',IF(title='重庆时时彩',5,3),
+      'numbering',IF(title='重庆时时彩' AND hours_mode='reference','date3','serial'),
+      'delay',CASE WHEN game='bingo' THEN 15 WHEN game IN ('fc3d','pl3') THEN 60 ELSE 5 END,
+      'breakStart',IF(title='重庆时时彩' AND hours_mode='reference','03:10',''),
+      'breakEnd',IF(title='重庆时时彩' AND hours_mode='reference','07:10',''))
+      WHERE draw_config IS NULL;
+    /*!80016
+    IF EXISTS (SELECT 1 FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND table_name='draw_results' AND constraint_name='chk_digits_v26') THEN
+      ALTER TABLE draw_results DROP CHECK chk_digits_v26;
+    END IF;
+    */
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='draw_results' AND column_name='digits' AND character_maximum_length<16) THEN
+      ALTER TABLE draw_results MODIFY digits VARCHAR(16) NOT NULL;
+    END IF;
+    IF EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='lottery_fetch_logs' AND column_name='digits' AND character_maximum_length<16) THEN
+      ALTER TABLE lottery_fetch_logs MODIFY digits VARCHAR(16) NULL;
+    END IF;
+    /*!80016
+    IF NOT EXISTS (SELECT 1 FROM information_schema.table_constraints WHERE constraint_schema=DATABASE() AND table_name='draw_results' AND constraint_name='chk_digits_v27') THEN
+      ALTER TABLE draw_results ADD CONSTRAINT chk_digits_v27 CHECK(digits REGEXP '^[0-9]{1,16}$');
+    END IF;
+    */
+    INSERT INTO schema_versions(version_no) VALUES (27);
+  END IF;
+
+  -- version 28
+  IF v < 28 THEN
+    -- 管理端只登记请求，由独立开奖进程按原主单结算。
+    CREATE TABLE IF NOT EXISTS manual_settlements (
+      id BIGINT UNSIGNED AUTO_INCREMENT PRIMARY KEY,
+      batch_id BIGINT UNSIGNED NOT NULL,
+      operator_id BIGINT UNSIGNED NOT NULL,
+      state ENUM('pending','done','failed') NOT NULL DEFAULT 'pending',
+      message VARCHAR(160) NULL,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      finished_at DATETIME(3) NULL,
+      FOREIGN KEY(batch_id) REFERENCES order_batches(id),
+      FOREIGN KEY(operator_id) REFERENCES operators(id),
+      INDEX(state,id), INDEX(batch_id,state)
+    );
+    INSERT INTO schema_versions(version_no) VALUES (28);
   END IF;
 
   -- end versions

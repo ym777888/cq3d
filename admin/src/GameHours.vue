@@ -18,7 +18,9 @@ const props = defineProps({
 });
 const emit = defineEmits(["change", "defaults"]);
 const hours = computed(() => props.row.schedule);
-const source = computed(() => schedules[props.row.game]);
+const source = computed(() =>
+  Object.hasOwn(schedules, props.row.game) ? schedules[props.row.game] : null,
+);
 /** 优先使用服务端阶段，避免夏冬令时切换日的本地时钟歧义。 */
 const state = computed(() => {
   const c = props.cycle;
@@ -30,7 +32,12 @@ function selectMode(mode) {
   if (mode === "reference") {
     emit("defaults", source.value);
     emit("change", scheduleFor(props.row.game));
-  } else emit("change", { ...hours.value, mode });
+  } else
+    emit("change", {
+      ...hours.value,
+      zone: hours.value.zone || "Asia/Shanghai",
+      mode,
+    });
 }
 function change(field, value) {
   emit("change", { ...hours.value, [field]: value });
@@ -40,7 +47,10 @@ function change(field, value) {
   <div class="hours">
     <template v-if="editable">
       <el-radio-group :model-value="hours.mode" @change="selectMode">
-        <el-radio-button value="reference">跟随游戏规则</el-radio-button>
+        <el-radio-button v-if="source" value="reference"
+          >跟随游戏规则</el-radio-button
+        >
+        <el-radio-button v-else value="pending">待确认</el-radio-button>
         <el-radio-button value="custom">自定义</el-radio-button>
       </el-radio-group>
       <div v-if="hours.mode === 'custom'" class="controls">
@@ -73,7 +83,17 @@ function change(field, value) {
     </template>
     <template v-else>
       <div>
-        {{ describeHours(hours) }}
+        {{
+          row.collection?.breakStart
+            ? hours.start +
+              "–" +
+              row.collection.breakStart +
+              "、" +
+              row.collection.breakEnd +
+              "–" +
+              hours.end
+            : describeHours(hours)
+        }}
         <el-tag size="small" :type="state === '运营中' ? 'success' : 'info'">{{
           state
         }}</el-tag>

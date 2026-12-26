@@ -5,6 +5,7 @@ export const games = [
   { id: "bingo", name: "宾果28(3D)" },
   { id: "fc3d", name: "福彩3D" },
   { id: "pl3", name: "体彩排列3" },
+  { id: "cqssc", name: "重庆时时彩" },
 ];
 export const pcPlays = [
   { id: "main", name: "主势盘" },
@@ -26,6 +27,11 @@ export const threePlays = [
   { id: "multiple", name: "全复式" },
   { id: "banker", name: "全胆拖" },
 ];
+/** 路由只暴露已实现的玩法页面，五球通过聊天室独立选号。 */
+export function playsFor(name: string) {
+  if (name === "重庆时时彩") return [{ id: "chat", name: "聊天" }];
+  return name === "加拿大PC28" ? pcPlays : threePlays;
+}
 export const profilePages = [
   { id: "info", name: "会员资料" },
   { id: "ledger", name: "账变明细" },
@@ -36,7 +42,7 @@ export const profilePages = [
 /** 为给定彩种生成可刷新和可后退的业务页面地址。 */
 export function gamePath(name: string, playName?: string) {
   const game = games.find((g) => g.name === name) || games[0];
-  const list = game.id === "pc28" ? pcPlays : threePlays;
+  const list = playsFor(game.name);
   return `/game/${game.id}/${(list.find((p) => p.name === playName) || list[0]).id}`;
 }
 /** 为个人资讯各页签生成独立地址，避免刷新后退回默认资料页。 */

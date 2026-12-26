@@ -18,16 +18,14 @@ function load(name) {
   );
   return module.exports;
 }
-const { games, pcPlays, threePlays, profilePages, gamePath, profilePath } =
+const { games, playsFor, profilePages, gamePath, profilePath } =
   load("src/catalog.ts");
-test("五个彩种的全部玩法有55个互不重复的页面地址", () => {
+test("六个彩种的全部玩法有56个互不重复的页面地址", () => {
   const paths = games.flatMap((g) =>
-    (g.id === "pc28" ? pcPlays : threePlays).map((p) =>
-      gamePath(g.name, p.name),
-    ),
+    playsFor(g.name).map((p) => gamePath(g.name, p.name)),
   );
-  assert.equal(paths.length, 55);
-  assert.equal(new Set(paths).size, 55);
+  assert.equal(paths.length, 56);
+  assert.equal(new Set(paths).size, 56);
   for (const path of paths) assert.match(path, /^\/game\/\w+\/\w+$/);
 });
 test("个人中心保留独立页签地址，移除退水限额入口", () => {

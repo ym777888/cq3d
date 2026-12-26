@@ -26,10 +26,27 @@ const filtered = computed(() =>
 );
 watch([search, tag], () => (page.value = 1));
 const size = computed(() => new Blob([form.value.value ?? ""]).size);
+/** 预览回调根地址，不把粘贴的会员页面路径或参数带到通知地址中。 */
+const callbackOrigin = computed(() => {
+  if (form.value.key !== "payment.callbackUrl" || !form.value.value) return "";
+  try {
+    const url = new URL(form.value.value);
+    if (
+      ["https:", "http:"].includes(url.protocol) &&
+      !url.username &&
+      !url.password
+    )
+      return url.origin;
+  } catch {
+    /* 等待填写完整网址 */
+  }
+  return "";
+});
 const money = computed(() =>
   [
     "bet.min",
     "bet.max",
+    "bet.round",
     "withdraw.min",
     "withdraw.max",
     "withdraw.daily",
@@ -193,10 +210,26 @@ async function save() {
             v-model="form.value"
             inputmode="decimal"
             :placeholder="
-              form.key === 'withdraw.daily' ? '留空不限' : '最多两位小数'
+              ['withdraw.daily', 'bet.round'].includes(form.key)
+                ? '留空不限'
+                : '最多两位小数'
             "
             ><template #append>元</template></el-input
           >
+          <template v-else-if="form.key === 'payment.callbackUrl'">
+            <el-input
+              v-model.trim="form.value"
+              maxlength="2048"
+              placeholder="https://会员站点域名"
+            />
+            <div class="callback-tip">
+              所有在线通道共用，留空暂停新在线充值。站点需代理 /api。
+              <template v-if="callbackOrigin">
+                <div>异步通知　{{ callbackOrigin }}/api/pay/wutong/notify</div>
+                <div>页面回跳　{{ callbackOrigin }}/api/pay/wutong/return</div>
+              </template>
+            </div>
+          </template>
           <el-input
             v-else-if="
               [
@@ -239,3 +272,13 @@ async function save() {
     </el-dialog>
   </section>
 </template>
+<style scoped>
+.callback-tip {
+  color: var(--el-text-color-secondary);
+  font-size: 13px;
+  line-height: 1.7;
+  margin-top: 6px;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+</style>

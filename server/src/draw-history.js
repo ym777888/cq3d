@@ -1,3 +1,4 @@
+import { dayPlan, plannedPeriod } from "./draw-plan.js";
 import { activeSources, drawGame, sourceUrl, timing } from "./draw-source.js";
 import { fetchLog } from "./lottery-admin.js";
 import { rows, transaction } from "./core.js";
@@ -22,7 +23,7 @@ export async function pruneDraws(pool, now) {
       `DELETE r FROM draw_results r
  WHERE r.published_at<? AND NOT EXISTS(
  SELECT 1 FROM order_batches b JOIN orders o ON o.batch_id=b.id
- WHERE b.game=r.game AND b.period=r.period AND o.state='pending')`,
+ WHERE IF(b.game='ca3d','pc28',b.game)=r.game AND b.period=r.period AND o.state='pending')`,
       [cutoff],
     );
     const periods = await rows(
@@ -38,10 +39,37 @@ export async function pruneDraws(pool, now) {
 }
 
 /** 完整日期缺失、两端残缺、夹在相邻期号间的缺口以及已到期但无结果的正式期次都要核查。 */
-export function missingDates(records, now, code = "pc28") {
+export function missingDates(records, now, source) {
+  const { step, daily } = timing(source);
   const start = historyStart(now),
     dates = new Set(),
     bounds = new Map();
+  if (source.collection?.numbering === "date3") {
+    const plan = dayPlan(source);
+    // 每日重编期号，按实际应开奖时刻核对缺口，休市不补采。
+    const known = new Set(
+      records.filter((r) => r.digits).map((r) => String(r.period)),
+    );
+    for (let t = start; t <= now; t += day)
+      for (let i = 1; i <= plan.count; i++) {
+        const { period, draw } = plannedPeriod(plan, t, i);
+        if (draw + Math.max(60000, (source.collection.delay ?? 5) * 1000) > now)
+          break;
+        if (!known.has(period)) {
+          dates.add(dateKey(t));
+          break;
+        }
+      }
+    return [...dates].reverse();
+  }
+  // 同日窗口按当地首末期和休市前后两段逐一核对，连续期号仍检查内部跳号。
+  const windows =
+    source.start &&
+    source.end &&
+    source.start < source.end &&
+    ["Asia/Shanghai", "Asia/Taipei"].includes(source.zone)
+      ? dayPlan(source).segments
+      : null;
   let prev;
   for (const r of records) {
     const at = +r.at,
@@ -56,8 +84,22 @@ export function missingDates(records, now, code = "pc28") {
     edge.first = Math.min(edge.first, at);
     edge.last = Math.max(edge.last, at);
     bounds.set(key, edge);
+    if (windows) {
+      const ms = (at + offset) % day;
+      const part = windows.findIndex(
+        (v) => ms > v.start && ms <= v.end + Math.min(step, 180000),
+      );
+      if (part >= 0) {
+        const id = key + "/" + part;
+        const bound = bounds.get(id) ?? { first: at, last: at };
+        bounds.set(id, {
+          first: Math.min(bound.first, at),
+          last: Math.max(bound.last, at),
+        });
+      }
+    }
     if (
-      !timing(code).daily &&
+      !daily &&
       prev &&
       dateKey(+prev.at).slice(0, 4) === key.slice(0, 4) &&
       at - Number(prev.at) < day &&
@@ -68,35 +110,39 @@ export function missingDates(records, now, code = "pc28") {
     }
     prev = r;
   }
-  // 日彩仅检查已结束日期，宾果不把夜间休市识别成缺口。加拿大检查北京时间零点两侧。
+  // 日彩仅查结束日期。同日分段只核对已到期窗口，跨日源检查北京时间零点两侧。
   for (let t = start; t <= now; t += day) {
     const key = dateKey(t),
       edge = bounds.get(key);
-    if (timing(code).daily) {
+    if (daily) {
       if (!edge && t + day <= now) dates.add(key);
       continue;
     }
-    if (code === "bingo") {
-      const first = t + (7 * 60 + 5) * 60000,
-        last = t + (23 * 60 + 55) * 60000;
-      if (
-        now >= first + 180000 &&
-        (!edge ||
-          edge.first > first + 240000 ||
-          Math.min(now, last) - edge.last > 480000 ||
-          (now >= last + 180000 && edge.last < last - 240000))
-      )
-        dates.add(key);
+    if (windows) {
+      windows.forEach((w, i) => {
+        const first = t + w.start + step,
+          last = t + w.end,
+          bound = bounds.get(key + "/" + i);
+        const grace = Math.min(180000, step * 0.6);
+        if (
+          now >= first + grace &&
+          (!bound ||
+            bound.first >= first + step ||
+            Math.min(now, last) - bound.last > step + grace ||
+            (now >= last + grace && bound.last < last - step * 0.8))
+        )
+          dates.add(key);
+      });
       continue;
     }
     if (
       !edge ||
-      edge.first - t > 240000 ||
-      (t + day <= now && t + day - edge.last > 240000)
+      edge.first - t > step + 30000 ||
+      (t + day <= now && t + day - edge.last > step + 30000)
     )
       dates.add(key);
     // 最新源断线时，最后一个完整期次之后可能根本没有排期可供比对。
-    if (edge && key === dateKey(now) && now - edge.last > 360000)
+    if (edge && key === dateKey(now) && now - edge.last > step + 150000)
       dates.add(key);
   }
   return [...dates].sort().reverse();
@@ -117,7 +163,8 @@ export async function historyPlan(pool, now, stats = {}) {
  ORDER BY CAST(p.period AS UNSIGNED),p.period`,
       [code, new Date(historyStart(now) - 60000), new Date(now)],
     );
-    const dates = missingDates(records, now, code);
+    const dates = missingDates(records, now, source);
+    const { daily } = timing(source);
     // 完全缺失的日期无法可靠推断总期数，单独统计待核查日期。
     let previous;
     stats.days += dates.length;
@@ -126,7 +173,9 @@ export async function historyPlan(pool, now, stats = {}) {
       if (!record.digits && +record.at <= now - 60000) stats.gaps++;
       if (
         previous &&
-        !timing(code).daily &&
+        (source.collection?.numbering !== "date3" ||
+          dateKey(+previous.at) === dateKey(+record.at)) &&
+        !daily &&
         dateKey(+previous.at).slice(0, 4) === dateKey(+record.at).slice(0, 4) &&
         +record.period > +previous.period + 1
       )
@@ -256,7 +305,7 @@ export function createHistoryJob(
       log = fetchLog(pool, now, "date", date);
       const body = await read(url);
       log.parsing();
-      const batch = parsePcFeed(JSON.parse(body), now(), date, source.game);
+      const batch = parsePcFeed(JSON.parse(body), now(), date, source);
       log.parsed(batch.list);
       if (
         closed ||

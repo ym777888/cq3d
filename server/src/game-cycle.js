@@ -1,3 +1,4 @@
+import { dayPlan, plannedPeriod, planWindow } from "./draw-plan.js";
 import { drawGame, sourceUrl } from "./draw-source.js";
 
 import { rows, transaction } from "./core.js";
@@ -8,7 +9,7 @@ const pacificHour = new Intl.DateTimeFormat("en-GB", {
   hourCycle: "h23",
 });
 
-/** 五个彩种共用当地时间窗口，含起点、不含末期开奖时刻。支持跨日及已配置的休市日。 */
+/** 各彩种共用当地时间窗口，含起点、不含末期开奖时刻。支持跨日及已配置的休市日。 */
 export function operatingWindow(game, at) {
   if (!game.enabled) return { phase: "已停用" };
   if (
@@ -20,6 +21,8 @@ export function operatingWindow(game, at) {
       !(game.mode === "reference" && ["fc3d", "pl3"].includes(game.code)))
   )
     return { phase: "时段待配置" };
+  if (game.collection?.numbering === "date3" || game.collection?.breakStart)
+    return planWindow(dayPlan(game), at);
   const date = new Date(at + 28800000).toISOString().slice(0, 10);
   if (
     ["fc3d", "pl3"].includes(game.code) &&
@@ -105,7 +108,12 @@ export function cycleAt(game, at, external) {
     draw = Math.min(slot + step, window.end, external?.opens ?? Infinity);
     closes = draw - game.seconds * 1000;
     if (closes <= opens) return idle("等待下一期");
-    period = "S" + new Date(slot).toISOString().slice(0, 19).replace(/\D/g, "");
+    if (game.collection?.numbering === "date3") {
+      const n = window.first + (slot - window.start) / step;
+      period = "S" + plannedPeriod(dayPlan(game), at, n).period;
+    } else
+      period =
+        "S" + new Date(slot).toISOString().slice(0, 19).replace(/\D/g, "");
   }
   const base = { period, opens, closes, draw, slot, site };
   if (!site && ["void", "drawn"].includes(external.state))
@@ -189,7 +197,7 @@ export function createCycles(pool, now, changed) {
     const at = now();
     const games = await rows(
       pool,
-      `SELECT g.game code,g.title,g.enabled,g.cycle_seconds cycleSeconds,g.close_seconds seconds,
+      `SELECT g.game code,g.title,g.enabled,g.draw_config collection,g.cycle_seconds cycleSeconds,g.close_seconds seconds,
     hours_mode mode,hours_zone zone,TIME_FORMAT(opens_local,'%H:%i:%s') AS \`start\`,TIME_FORMAT(closes_local,'%H:%i:%s') AS \`end\`,
     g.latest_draw_api drawApi,p.period,p.opens_at,p.closes_at,p.draw_at,p.state
     FROM games g LEFT JOIN periods p ON p.game=g.game AND p.period=(
@@ -218,7 +226,14 @@ export function createCycles(pool, now, changed) {
         const { drawApi, ...config } = g;
         config.feed =
           !!g.enabled &&
-          !!sourceUrl({ game: g.code, latest_draw_api: drawApi }, "latest");
+          !!sourceUrl(
+            {
+              game: g.code,
+              latest_draw_api: drawApi,
+              collection: g.collection,
+            },
+            "latest",
+          );
         const next = cycleAt(
           config,
           at,

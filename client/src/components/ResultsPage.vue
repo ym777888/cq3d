@@ -12,6 +12,9 @@ const props = defineProps<{ game: string }>(),
   period = ref(""),
   page = ref(1),
   size = ref(20);
+const positions = computed(() =>
+  game.value === "重庆时时彩" ? [..."万千佰拾个"] : [..."佰拾个"],
+);
 const schedule = computed(() =>
   store.games.find((g) => g.title === game.value),
 );
@@ -19,6 +22,8 @@ const schedule = computed(() =>
 const scheduleLabel = computed(() => {
   const row = schedule.value;
   if (!row?.opens || !row.closes) return "";
+  if (game.value === "重庆时时彩" && row.mode === "reference")
+    return "北京时间每日 59 期，00:30–03:10、07:30–23:50 每 20 分钟开奖";
   if (row.opens === row.closes)
     return "每日 " + row.closes + " 开奖（北京时间）";
   const zone =
@@ -144,21 +149,13 @@ watch([period, size], () => (page.value = 1));
           <tr>
             <th>期数</th>
             <th>时间</th>
-            <th v-for="n in ['佰位', '拾位', '个位']">{{ n }}</th>
+            <th v-for="n in positions">{{ n }}位</th>
             <th>总和</th>
             <th>跨度</th>
             <th
-              v-for="n in [
-                '佰大小',
-                '佰单双',
-                '佰质合',
-                '拾大小',
-                '拾单双',
-                '拾质合',
-                '个大小',
-                '个单双',
-                '个质合',
-              ]"
+              v-for="n in positions.flatMap((v) =>
+                ['大小', '单双', '质合'].map((k) => v + k),
+              )"
             >
               {{ n }}
             </th>
@@ -174,7 +171,7 @@ watch([period, size], () => (page.value = 1));
             <td v-for="(n, i) in r.nums" :key="i">
               <b
                 class="result-number"
-                :class="['ball-red', 'ball-green', 'ball-blue'][i]"
+                :class="['ball-red', 'ball-green', 'ball-blue'][i % 3]"
                 >{{ n }}</b
               >
             </td>

@@ -1,3 +1,11 @@
+import { paymentEvent } from "./payment-log.js";
+import { randomBytes } from "node:crypto";
+import {
+  isWutong,
+  finishCheckout,
+  paymentSnapshot,
+  verifyPayment,
+} from "./payments.js";
 import { checkWithdrawal } from "./parameters.js";
 import { check, rows, transaction } from "./core.js";
 
@@ -47,13 +55,17 @@ async function post(c, request, kind) {
   );
 }
 
-/** 同一会员的提交在会员行串行处理。网络重试复用申请号，不能改变原金额或重复冻结。 */
+/** 同一会员的提交在会员行串行处理。在线充值每次新建订单，线下和提现保留幂等保护。 */
 export async function requestFunds(
   pool,
   user,
-  { kind, amount, remark = "", requestKey },
+  { kind, amount, remark = "", requestKey, channel = "offline" },
 ) {
   check(kinds.includes(kind), "申请类型无效");
+  check(
+    channel === "offline" || (kind === "deposit" && isWutong(channel)),
+    "通道无效",
+  );
   check(
     typeof amount === "string" &&
       /^(?:0|[1-9]\d{0,12})(?:\.\d{1,2})?$/.test(amount) &&
@@ -67,7 +79,9 @@ export async function requestFunds(
   );
   const [whole, fraction = ""] = amount.split(".");
   const value = whole + "." + fraction.padEnd(2, "0");
-  return transaction(pool, async (c) => {
+  if (kind === "deposit")
+    paymentEvent("充值申请", { amount: value }, undefined, channel);
+  const prepared = await transaction(pool, async (c) => {
     const [member] = await rows(
       c,
       "SELECT state FROM members WHERE id=? FOR UPDATE",
@@ -76,30 +90,75 @@ export async function requestFunds(
     check(member?.state === "active", "会员状态异常", 403);
     const [existing] = await rows(
       c,
-      "SELECT id,kind,amount,remark FROM fund_requests WHERE member_id=? AND request_key=? FOR UPDATE",
+      "SELECT id,kind,amount,remark,payment_order,payment_snapshot,state FROM fund_requests WHERE member_id=? AND request_key=? FOR UPDATE",
       [user.id, requestKey],
     );
     if (existing) {
+      // 早期在线订单只有原始梧桐通道，兼容未记录编号的旧快照。
+      const originalChannel = existing.payment_order
+        ? (existing.payment_snapshot?.channel ?? "wutong")
+        : "offline";
       check(
         existing.kind === kind &&
+          originalChannel === channel &&
           existing.amount === value &&
           existing.remark === remark.trim(),
         "申请已存在，请查看记录",
         409,
       );
-      return { id: String(existing.id) };
+      if (!existing.payment_order) return { id: String(existing.id) };
+      const sendingAt = existing.payment_snapshot?.sendingAt;
+      check(
+        !sendingAt || Date.now() - Number(sendingAt) > 15000,
+        "支付通道正在下单，请稍后重试",
+        409,
+      );
+      // 旧客户端可能反复发送同一标识。事务内让新申请占用该标识，旧单保留原标识、订单号和验签配置。
+      // archived: 前缀不属于客户端可提交的十六进制标识，按主键保证唯一。
+      await rows(
+        c,
+        "UPDATE fund_requests SET payment_snapshot=JSON_SET(payment_snapshot,'$.originalRequestKey',?),request_key=CONCAT('archived:',id) WHERE id=?",
+        [requestKey, existing.id],
+      );
     }
     if (kind === "withdraw") await checkWithdrawal(c, user.id, value);
-    const result = await rows(
-      c,
-      "INSERT INTO fund_requests(member_id,request_key,kind,amount,remark) VALUES(?,?,?,?,?)",
-      [user.id, requestKey, kind, value, remark.trim()],
-    );
+    const snapshot =
+      kind === "deposit" ? await paymentSnapshot(c, channel, value) : null;
+    if (snapshot) snapshot.sendingAt = String(Date.now());
+    // 先经唯一索引确认订单号再发往网关，极小概率的随机碰撞在本地重新取号。
+    let order, result;
+    for (let attempt = 1; ; attempt++) {
+      order = snapshot ? randomBytes(10).toString("hex") : null;
+      try {
+        result = await rows(
+          c,
+          "INSERT INTO fund_requests(member_id,request_key,kind,amount,remark,payment_order,payment_snapshot) VALUES(?,?,?,?,?,?,?)",
+          [
+            user.id,
+            requestKey,
+            kind,
+            value,
+            remark.trim(),
+            order,
+            snapshot && JSON.stringify(snapshot),
+          ],
+        );
+        break;
+      } catch (error) {
+        if (!snapshot || error.code !== "ER_DUP_ENTRY" || attempt >= 3)
+          throw error;
+      }
+    }
     const id = String(result.insertId);
     if (kind === "withdraw")
       await post(c, { id, member_id: user.id, amount: value }, "withdraw_hold");
-    return { id };
+    return snapshot
+      ? { id, dispatch: { order, amount: value, snapshot } }
+      : { id };
   });
+  if (kind === "deposit")
+    paymentEvent("申请已确认", { id: prepared.id }, prepared.dispatch?.order);
+  return prepared.dispatch ? finishCheckout(pool, prepared) : prepared;
 }
 
 /** 审核只接受最终决定与说明。金额和会员从加锁的申请读取，审核、流水及审计同时提交。 */
@@ -115,10 +174,11 @@ export async function reviewFunds(pool, operator, { id, state, note = "" }) {
   return transaction(pool, async (c) => {
     const [request] = await rows(
       c,
-      "SELECT id,kind,member_id,amount,state FROM fund_requests WHERE id=? FOR UPDATE",
+      "SELECT id,kind,member_id,amount,state,payment_order FROM fund_requests WHERE id=? FOR UPDATE",
       [id],
     );
     check(request, "申请不存在", 404);
+    check(!request.payment_order, "在线充值不可人工审核", 409);
     check(request.state === "pending", "该申请已经审核，请刷新记录", 409);
     const approved = state === "approved";
     if (approved || request.kind === "withdraw")
@@ -178,13 +238,47 @@ export async function listFunds(pool, user, { kind, state, before, login }) {
   }
   const list = await rows(
     pool,
-    `SELECT f.id,f.kind,f.state,f.amount,f.remark,f.review_note AS note,
+    `SELECT f.id,f.kind,f.state,f.amount,f.payment_order AS paymentOrder,
+ JSON_UNQUOTE(JSON_EXTRACT(f.payment_snapshot,'$.name')) AS channelName,f.remark,f.review_note AS note,
  DATE_FORMAT(f.created_at+INTERVAL 8 HOUR,'%Y-%m-%d %H:%i:%s') AS created,
  DATE_FORMAT(f.reviewed_at+INTERVAL 8 HOUR,'%Y-%m-%d %H:%i:%s') AS reviewed
- ${admin ? ",m.login,o.login AS reviewer" : ""}
+ ${admin ? ",m.login,o.login AS reviewer,SUBSTRING(f.payment_trade,LOCATE(':',f.payment_trade)+1) AS trade" : ""}
  FROM fund_requests f ${admin ? "JOIN members m ON m.id=f.member_id LEFT JOIN operators o ON o.id=f.reviewer_id" : ""}
  ${where.length ? "WHERE " + where.join(" AND ") : ""} ORDER BY f.id DESC LIMIT 21`,
     params,
   );
   return { items: list.slice(0, 20), more: list.length > 20 };
+}
+
+/** 只在签名、商户、金额和订单全部匹配后入账。相同通知重放可安全应答。 */
+export async function receivePayment(pool, body) {
+  check(
+    typeof body?.orderid === "string" && /^[a-f0-9]{20}$/.test(body.orderid),
+    "订单号无效",
+  );
+  return transaction(pool, async (c) => {
+    const [request] = await rows(
+      c,
+      "SELECT * FROM fund_requests WHERE payment_order=? AND kind='deposit' FOR UPDATE",
+      [body.orderid],
+    );
+    check(request, "订单不存在", 404);
+    paymentEvent(
+      "匹配订单",
+      { id: request.id, state: request.state },
+      request.payment_order,
+      request.payment_snapshot.channel ?? "wutong",
+    );
+    const trade = verifyPayment(body, request);
+    paymentEvent("通知验签及金额核对通过", { amount: request.amount });
+    if (request.state === "approved" && request.payment_trade === trade)
+      return "duplicate";
+    check(request.state === "pending", "交易状态冲突", 409);
+    await rows(
+      c,
+      "UPDATE fund_requests SET state='approved',payment_snapshot=JSON_REMOVE(payment_snapshot,'$.paymentUrl','$.sendingAt'),payment_trade=?,reviewed_at=UTC_TIMESTAMP(3),review_note='在线支付到账' WHERE id=?",
+      [trade, request.id],
+    );
+    await post(c, request, "deposit");
+  });
 }

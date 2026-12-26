@@ -3,6 +3,8 @@
 set -eu
 cd "$(dirname "$0")/../../database/migrations"
 [ "$(find .. -type f -iname '*.sql')" = "../migrations/cq3d.sql" ] || { echo "仅允许 database/migrations/cq3d.sql"; exit 1; }
+# 即使已有历史版本，MySQL 5.7 创建过程时也会解析所有未加版本注释的分支。
+if grep -Ei 'JSON_TABLE[[:space:]]*\(' cq3d.sql; then echo "升级过程不可直接依赖 JSON_TABLE"; exit 1; fi
 latest=$(awk '/DECLARE latest INT DEFAULT/ {print $5+0}' cq3d.sql)
 [ "$latest" -ge 9 ] && [ "$latest" = "$(grep -c '^  -- version ' cq3d.sql)" ] || { echo "版本编号与脚本不一致"; exit 1; }
 dir=$(mktemp -d /tmp/cq3d.XXXXXXXX)
@@ -38,9 +40,33 @@ diff -q "$dir/fresh" "$dir/upgraded"
 "${client[@]}" -e "CREATE DATABASE future; CREATE TABLE future.schema_versions LIKE fresh.schema_versions; INSERT INTO future.schema_versions SELECT * FROM fresh.schema_versions; INSERT INTO future.schema_versions(version_no) VALUES($latest+1)"
 if apply future 2>/dev/null; then echo "错误接管高版本库"; exit 1; fi
 
+# 回调域名升级只沿用唯一旧值，冲突时不选择任意一个站点。
+for db in one_site mixed_sites; do
+ "${client[@]}" -e "CREATE DATABASE $db CHARACTER SET utf8mb4"
+ prefix "$db" 21 >/dev/null
+ "${client[@]}" "$db" -e "UPDATE payment_channels SET settings=JSON_OBJECT('site','https://one.example','icon','wechat') WHERE code='wutong'"
+ expected='https://one.example'
+ if [ "$db" = mixed_sites ]; then
+   "${client[@]}" "$db" -e "INSERT INTO payment_channels(code,name,settings) VALUES('wutong_0123456789abcdef','second',JSON_OBJECT('site','https://two.example'))"
+   expected=''
+ fi
+ apply "$db" >/dev/null
+ apply "$db" >/dev/null
+ [ "$("${client[@]}" -N "$db" -e "SELECT COUNT(*) FROM global_parameters WHERE param_key='payment.callbackUrl' AND param_value='$expected'")" = 1 ]
+ [ "$("${client[@]}" -N "$db" -e "SELECT COUNT(*) FROM payment_channels WHERE JSON_CONTAINS_PATH(settings,'one','$.site')")" = 0 ]
+ [ "$("${client[@]}" -N "$db" -e "SELECT COUNT(*) FROM payment_site_history WHERE previous_site='https://one.example'")" = 1 ]
+ [ "$("${client[@]}" -N "$db" -e "SELECT JSON_UNQUOTE(JSON_EXTRACT(settings,'$.icon')) FROM payment_channels WHERE code='wutong'")" = wechat ]
+done
+
 # 原始代理码存档，已有绑定、历史订单、运营配置与发码序列不得被重新初始化。
 "${client[@]}" -e 'CREATE DATABASE legacy CHARACTER SET utf8mb4; CREATE DATABASE unrelated; CREATE TABLE unrelated.keep_me (id INT)'
-if apply unrelated 2>/dev/null; then echo "错误接管未登记的库"; exit 1; fi
+if apply unrelated 2>"$dir/unrelated.err"; then echo "错误接管未登记的库"; exit 1; fi
+grep -Fq '目标库 [unrelated] 非空且缺少 schema_versions' "$dir/unrelated.err"
+[ "$("${client[@]}" -N unrelated -e 'SHOW TABLES')" = keep_me ] || exit 1
+# 版本表结构异常必须保留 MySQL 的列错误，不能回退成空库初始化。
+"${client[@]}" -e 'CREATE DATABASE malformed; CREATE TABLE malformed.schema_versions (wrong_column INT)'
+if apply malformed 2>"$dir/malformed.err"; then echo "错误接管异常版本表"; exit 1; fi
+grep -Fq 'ERROR 1054' "$dir/malformed.err"
 prefix legacy 5
 "${client[@]}" legacy <<'SQL'
 INSERT INTO agents(id,login,password_hash,invite_code,rate_bp,enabled) VALUES
@@ -49,12 +75,15 @@ INSERT INTO members(id,login,password_hash) VALUES (1,'fixture','');
 INSERT INTO agent_members(member_id,agent_id) VALUES (1,9);
 INSERT INTO demo_orders(member_id,request_id,line_no,game,period,content,tag,source,cents)
  VALUES(1,UUID(),0,'福彩3D','1','测试','','selection',1200);
+INSERT INTO play_rules(game,play,option_key,odds,min_amount,max_amount,enabled) VALUES('pl3','第一球','4',7,3,500,0);
 UPDATE games SET enabled=1,official_draw_url='https://example.org/custom',hours_mode='custom',opens_local='10:11:00' WHERE game='fc3d';
 SQL
 apply legacy
 valid=$("${client[@]}" -N legacy -e "
  SELECT COUNT(*)=3 AND MIN(code)=100000 AND MAX(code)=(SELECT last_code FROM agent_invite_sequence)
  AND SUM(IF(prev IS NULL,code=100000,code-prev BETWEEN 1 AND 100))=3
+ AND (SELECT COUNT(*)=296 FROM play_rules WHERE game IN ('fc3d','pl3','ca3d','bingo'))
+ AND (SELECT odds=7 AND min_amount=3 AND max_amount=500 AND enabled=0 FROM play_rules WHERE game='pl3' AND play='第一球' AND option_key='4')
  AND (SELECT old_code FROM cq3d_invite_history WHERE agent_id=9)='ABCDEF123456'
  AND (SELECT agent_id FROM agent_members WHERE member_id=1)=9
  AND (SELECT cents FROM demo_orders WHERE member_id=1)=1200
@@ -69,6 +98,8 @@ dump legacy >"$dir/after"
 diff -q "$dir/before" "$dir/after"
 echo "空库、逐版本升级、原数据保留与重复执行验证通过"
 if [ "${1:-}" = test ]; then
+ "${client[@]}" -e "CREATE DATABASE three_test CHARACTER SET utf8mb4"
+ apply three_test
  cd ../../server
  TEST_MYSQL_SOCKET="$socket" node --test tests/*.test.js
 fi

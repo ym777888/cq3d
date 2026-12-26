@@ -70,6 +70,11 @@ onMounted(() => run(load));
     <template v-else>
       <el-table :data="agents" empty-text="尚未创建代理">
         <el-table-column prop="login" label="代理账号" min-width="140" />
+        <el-table-column prop="ageDays" label="账号时长" min-width="104">
+          <template #default="{ row }">{{
+            row.ageDays == null ? "—" : row.ageDays + " 天"
+          }}</template>
+        </el-table-column>
         <el-table-column label="邀请码" min-width="190"
           ><template #default="{ row }"
             >{{ row.code }}

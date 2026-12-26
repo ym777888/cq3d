@@ -1,3 +1,4 @@
+import { games } from "./catalog";
 import { ref } from "vue";
 import {
   store,
@@ -15,9 +16,11 @@ export async function api<T>(
   op: string,
   role: Role,
   body: Record<string, unknown> = {},
+  signal?: AbortSignal,
 ): Promise<T> {
   const response = await fetch("/api/" + op, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json", "X-CQ3D": "1" },
     body: JSON.stringify({ ...body, role }),
   });
@@ -120,6 +123,18 @@ export async function syncMember() {
     ];
   }
   if (result.preferences) Object.assign(store, result.preferences);
+  // 旧会员仅保存了原有彩种，按目录追加新房间，未接入的彩种不参与偏好提交。
+  if (result.login) {
+    const names = games
+      .map((g) => g.name)
+      .filter((name) => store.games.some((g) => g.title === name));
+    store.gameOrder = [
+      ...new Set([
+        ...store.gameOrder.filter((n) => names.includes(n)),
+        ...names,
+      ]),
+    ];
+  }
   Object.assign(store, {
     tasks: result.tasks,
     orders: result.orders,

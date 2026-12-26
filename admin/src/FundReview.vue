@@ -111,7 +111,13 @@ async function review() {
         <el-option label="全部状态" value="" /><el-option
           v-for="(label, key) in statuses"
           :key="key"
-          :label="label"
+          :label="
+            key === 'pending'
+              ? '待审核 / 待支付'
+              : key === 'approved'
+                ? '已通过 / 已到账'
+                : label
+          "
           :value="key"
         />
       </el-select>
@@ -146,17 +152,31 @@ async function review() {
                   ? 'success'
                   : 'danger'
             "
-            >{{ statuses[row.state] }}</el-tag
+            >{{
+              row.paymentOrder
+                ? row.state === "pending"
+                  ? "待支付"
+                  : "已到账"
+                : statuses[row.state]
+            }}</el-tag
           ></template
         ></el-table-column
       >
+      <el-table-column label="充值通道" min-width="140"
+        ><template #default="{ row }">{{
+          row.channelName || (row.kind === "deposit" ? "线下充值" : "—")
+        }}</template></el-table-column
+      >
+      <el-table-column prop="paymentOrder" label="支付订单号" min-width="210" />
+      <el-table-column prop="trade" label="交易流水号" min-width="180" />
       <el-table-column prop="remark" label="会员备注" min-width="155" />
       <el-table-column prop="reviewer" label="审核人" width="112" />
       <el-table-column prop="reviewed" label="审核时间" width="176" />
       <el-table-column prop="note" label="审核说明" min-width="155" />
       <el-table-column fixed="right" label="操作" width="132" align="center">
         <template #default="{ row }">
-          <template v-if="row.state === 'pending'">
+          <span v-if="row.paymentOrder">系统处理</span
+          ><template v-else-if="row.state === 'pending'">
             <el-button link type="primary" @click="open(row, 'approved')"
               >通过</el-button
             >

@@ -13,21 +13,24 @@ async function verify(){
  const server=await createServer({root:client,server:{middlewareMode:true,hmr:false,ws:false},appType:'custom',logLevel:'error'});
  try{
   const {default:App}=await server.ssrLoadModule('/src/App.vue');
-  const {games,pcPlays,threePlays,profilePages,gamePath,profilePath}=await server.ssrLoadModule('/src/catalog.ts');
+  const {games,playsFor,profilePages,gamePath,profilePath}=await server.ssrLoadModule('/src/catalog.ts');
   // 无浏览器验证没有会员接口，显式启用目录内彩种以覆盖真实的游戏导航和铃铛。
   const { store } = await server.ssrLoadModule('/src/store.ts');
   store.games=games.map(g=>({title:g.name,enabled:1}));
-  const pages=games.flatMap(g=>(g.id==='pc28'?pcPlays:threePlays).map(p=>({path:gamePath(g.name,p.name)+"?view=board",text:p.name==='直选'?'三字定位':p.name})));
+  const pages=games.flatMap(g=>playsFor(g.name).filter(p=>p.id!=='chat').map(p=>({path:gamePath(g.name,p.name)+"?view=board",text:p.name==='直选'?'三字定位':p.name})));
   pages.push(...profilePages.map(p=>({path:profilePath(p.name),text:p.name})),...[
    ['/login','会员登录'],['/register','代理邀请码'],['/recover','一次性恢复码'],['/agent/login','登录代理'],['/agent','收入概览'],['/orders','未结主单'],['/orders?view=detail','未结详单'],['/settled','已结主单'],['/settled?view=detail','已结详单'],['/reports','报表查询'],['/reports/2026-10-27','按游戏汇总'],['/results','开奖结果'],['/rules','游戏规则'],['/announcements','系统公告'],['/game/ca3d/quick?tab=操作说明','快译使用说明'],['/game/ca3d/quick?tab=停押注单','任务号'],['/game/ca3d/group3?sub=组三胆拖','胆码'],
   ].map(([path,text])=>({path,text})));
+  for(const g of games)for(const suffix of ["","?layout=mobile"]){
+    pages.push({path:gamePath(g.name)+suffix,text:'aria-label="打开聊天下注"',room:true});
+  }
   const mobileTitles = {
     '/profile/avatar':'设置头像',
     '/orders':'投注记录', '/settled':'投注记录', '/results':'开奖结果',
     '/profile/info':'基本资料', '/profile/password':'修改密码', '/profile/ledger':'交易流水',
     '/announcements':'系统公告', '/rules':'游戏规则',
   };
-  const mobilePages=pages.filter(p=>!['/login','/agreement','/recover','/register','/agent/login','/agent'].includes(p.path)).map(p=>({
+  const mobilePages=pages.filter(p=>!p.room&&!['/login','/agreement','/recover','/register','/agent/login','/agent'].includes(p.path)).map(p=>({
     path:p.path+(p.path.includes('?')?'&':'?')+'layout=mobile',
     text:p.path.startsWith('/game/') ? '关闭开奖提示音' : mobileTitles[p.path.split('?')[0]] ?? '打开手机菜单',
   }));
@@ -50,10 +53,17 @@ async function verify(){
    const ordersPage=/^\/(orders|settled)(\?|$)/.test(page.path);
    if(rulesPage || overview || ordersPage)store.games[0].enabled=0;
    const html=await renderToString(app);
+   if(page.room && (!html.includes('class="room-rules"') || html.indexOf('class="room-rules"')>html.indexOf('</header>') || !/class="bet"[^>]*>\s*下注/.test(html)))throw Error(page.path+' 缺少顶部规则或底部下注入口');
+   if(page.room){
+    if(/点击版|mb-click-tab/.test(html))throw Error(page.path+' 聊天窗不应有点击版入口');
+    const header=html.split('</header>')[0];
+    if(header.indexOf('class="room-rules"')<header.indexOf('开奖提示音'))throw Error(page.path+' 规则应位于铃铛右侧');
+    if(page.path.includes('layout=mobile') && (!/<dialog[^>]*class="mb-game-dialog"/.test(html) || !html.includes('aria-current="true"') || header.indexOf('mb-game-title')>header.indexOf('mb-line')))throw Error(page.path+' 彩种弹窗或当前彩种状态异常');
+   }
+   if(page.room && !html.includes('aria-label="聊天下注"'))throw Error(page.path+' 缺少聊天下注输入框');
    if(rulesPage || overview || ordersPage)store.games[0].enabled=1;
    if(ordersPage){
-    const options=html.split('aria-label="选择游戏"')[1]?.split('</select>')[0] || '';
-    if(!options.includes('全部') || options.includes(games[0].name) || !games.slice(1).every(g=>options.includes(g.name)))throw new Error(page.path+' 投注记录游戏筛选应仅包含全部和启用彩种');
+    if(/order-statistics|aria-label="选择游戏"/.test(html) || !html.includes('单号、内容、标签'))throw Error(page.path+' 投注记录应保留查询栏并移除彩种选择');
    }
    if(page.path.startsWith('/mobile/deposit') || page.path.startsWith('/mobile/withdraw')){
     const header=html.split('</header>')[0];
@@ -92,12 +102,16 @@ async function verify(){
     if((list.match(/class="draw-row"/g)||[]).length!==games.length-1 || list.includes(games[0].name) || html.includes('输入期号'))throw new Error('开奖首页应仅显示已启用的彩种');
    }
    if(page.path.startsWith('/PersonalReport') && (!['个人报表','盈亏计算方式','充值','提现','投注','派彩','投注返水','赠送','抢/发红包','盈亏'].every(t=>html.includes(t)) || !html.split('</header>')[0].includes(page.text)))throw new Error('报表日期或统计项缺失');
-   if(['/mobile/deposit','/mobile/withdraw'].includes(page.path) && (!html.includes('placeholder="输入金额"') || !html.includes('inputmode="numeric"') || !html.includes('pattern="[1-9][0-9]{0,12}"') || !html.includes('id="fund-remark"')))throw new Error('充提金额须为正整数并保留备注');
+   if(page.path==='/mobile/withdraw' && /<textarea[^>]*placeholder=/.test(html))throw new Error('提现备注框应无提示文字');
+   if(page.path==='/mobile/withdraw' && (!html.includes('placeholder="输入金额"') || !html.includes('inputmode="numeric"') || !html.includes('pattern="[1-9][0-9]{0,12}"') || !html.includes('id="fund-remark"')))throw new Error('充提金额须为正整数并保留备注');
+   if(page.path==='/mobile/deposit' && (!/充值通道.*充值金额.*id="fund-remark"/s.test(html) || html.includes('id="deposit"')))throw new Error('充值通道应在金额上方，未选中通道时禁止手输金额');
+   if(page.path==='/mobile/deposit' && (!html.includes('等待支付') || !html.includes('role="timer"') || html.includes('确认提交')))throw new Error('充值应直接提交并提供支付倒计时弹窗');
+   if(page.path==='/mobile/withdraw' && (html.includes('充值通道') || html.includes('等待支付')))throw new Error('提现页不应显示充值通道');
    if(page.path==='/home' && html.includes('打开手机菜单'))throw new Error('购彩首页不应再显示右上角菜单');
    if(page.path==='/mobile/profile'){
     const list=html.split('aria-label="更多功能"')[1]?.split('</nav>')[0] || '';
-    const labels=['快捷金额','彩种排序','系统公告','线路检测','游戏规则'];
-    const removed=['未结明细','今日已结','主页','个人中心','个人报表','两周报表','账变明细','开奖结果','安全退出'];
+    const labels=['彩种排序','系统公告','线路检测','游戏规则'];
+    const removed=['快捷金额','未结明细','今日已结','主页','个人中心','个人报表','两周报表','账变明细','开奖结果','安全退出'];
     if(removed.some(label=>list.includes(label)) || !labels.every(label=>list.includes(label)) || (list.match(/menu-arrow/g)||[]).length!==labels.length)throw new Error('我的页面菜单项或箭头缺失');
    }
    if(page.path==='/mobile/profile' && html.includes('额度转换'))throw new Error('仍有额度转换');
@@ -111,7 +125,7 @@ async function verify(){
    if(/模拟|演示|MOCK|简化 Mock/.test(html))throw new Error(page.path+" 残留提示");
    if(!html.includes(page.text))throw new Error(`${page.path} 未渲染预期内容：${page.text}`);
   }
-  console.log(`页面渲染验证通过：${pages.length} 个地址（覆盖PC与手机点击版、55个玩法、${profilePages.length}个个人页及查询和子页签）。`);
+  console.log(`页面渲染验证通过：${pages.length} 个地址（覆盖PC与手机点击版、55个原玩法及五球房间、${profilePages.length}个个人页及查询和子页签）。`);
  }finally{await server.close()}
 }
 verify().catch(error=>{console.error(error);process.exitCode=1});

@@ -4,7 +4,7 @@ import { platformSession, syncGameAccess, syncMember, member } from "./session";
 import { availableGames, store, updatePlatformTitle } from "./store";
 import { noticeDue } from "./home-notice";
 import App from "./App.vue";
-import { games, pcPlays, threePlays, profilePages } from "./catalog";
+import { games, playsFor, profilePages } from "./catalog";
 import "./style.css";
 import "./reference.css";
 import "./mobile.css";
@@ -114,7 +114,7 @@ router.beforeEach(async (to, from) => {
   if (to.params.gameId) {
     const game = games.find((g) => g.id === to.params.gameId);
     if (!game || !availableGames.value.includes(game.name)) return "/home";
-    const list = game.id === "pc28" ? pcPlays : threePlays;
+    const list = playsFor(game.name);
     if (!list.some((p) => p.id === to.params.playId))
       return `/game/${game.id}/${list[0].id}`;
   }

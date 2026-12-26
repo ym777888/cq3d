@@ -7,12 +7,12 @@ import {
   ref,
   watch,
 } from "vue";
-import { ElMessage } from "element-plus";
+import { ElMessage, ElMessageBox } from "element-plus";
 import { Search, Fold, Expand, Plus, Download } from "@element-plus/icons-vue";
 import { pages, labels } from "./pages";
-import { parseDrawUrl, stats, dateOf } from "./model";
+import { newGameDraft, parseDrawUrl, stats, memberRows, dateOf } from "./model";
 import { operatorApi } from "./operator";
-import { normalizeSchedule } from "./schedule";
+import { normalizeSchedule, scheduleFor, schedules } from "./schedule";
 import GameHours from "./GameHours.vue";
 import DrawPreview from "./DrawPreview.vue";
 import PcRuleEditor from "./PcRuleEditor.vue";
@@ -20,6 +20,7 @@ import LotteryService from "./LotteryService.vue";
 import GameMonitor from "./GameMonitor.vue";
 import Rooms from "./Rooms.vue";
 import Parameters from "./Parameters.vue";
+import PaymentChannels from "./PaymentChannels.vue";
 import FundReview from "./FundReview.vue";
 import Agents from "./Agents.vue";
 import Overview from "./Overview.vue";
@@ -115,6 +116,7 @@ const ledgerMember = ref(""),
   amountChange = ref("");
 /** 流水编号与注单编号分开标注，避免把人工调账当成订单。 */
 function label(k) {
+  if (page.value === "games" && k === "id") return "彩种编码";
   return page.value === "ledger"
     ? { id: "流水编号", balance: "变动后余额" }[k] || labels[k]
     : labels[k];
@@ -141,7 +143,10 @@ function reset() {
   current.value = 1;
 }
 const compact = window.matchMedia("(max-width:899px)");
+// 小屏让会员操作列随表格滚动，避免遮住左侧账号。
+const compactTable = ref(compact.matches);
 function resize(e) {
+  compactTable.value = e.matches;
   collapsed.value = e.matches;
 }
 compact.addEventListener("change", resize);
@@ -163,9 +168,15 @@ function navigate() {
   if (page.value === "ledger")
     ledgerMember.value = new URLSearchParams(query).get("member") || "";
   if (
-    !["agents", "rooms", "monitor", "lottery", "funds", "parameters"].includes(
-      page.value,
-    )
+    ![
+      "agents",
+      "rooms",
+      "monitor",
+      "lottery",
+      "funds",
+      "payments",
+      "parameters",
+    ].includes(page.value)
   )
     void load();
   dialog.value = false;
@@ -173,6 +184,28 @@ function navigate() {
 }
 navigate();
 window.addEventListener("hashchange", navigate);
+// 识别已接入的名称时回填参考日程，保留管理员主动设置的自定义窗口。
+watch(
+  () => draft.value.game,
+  (name) => {
+    if (
+      mode.value !== "新增彩种" ||
+      !draft.value.schedule ||
+      draft.value.schedule.mode === "custom"
+    )
+      return;
+    const title = name?.trim();
+    if (title === "重庆时时彩") {
+      draft.value.schedule = scheduleFor(title);
+      draft.value.cycleSeconds = schedules[title].cycle;
+      draft.value.collection = { ...schedules[title].collection };
+    } else if (draft.value.schedule.mode === "reference") {
+      draft.value.schedule = newGameDraft().schedule;
+      draft.value.collection = newGameDraft().collection;
+      draft.value.cycleSeconds = newGameDraft().cycleSeconds;
+    }
+  },
+);
 watch([q, game, status, dates, ledgerMember], () => (current.value = 1));
 const inRange = (r) =>
   !dates.value?.length ||
@@ -187,21 +220,7 @@ const rows = computed(() => {
       game,
       ...stats(data.orders.filter((o) => o.game === game && inRange(o))),
     }));
-  if (page.value === "members")
-    list = list.map((m) => ({
-      ...m,
-      pending: stats(data.orders.filter((o) => o.member === m.member)).pending,
-      paused: data.tasks.filter(
-        (t) => t.member === m.member && t.status === "已停押",
-      ).length,
-      today: stats(
-        data.orders.filter(
-          (o) =>
-            o.member === m.member &&
-            o.finished?.slice(0, 10).replaceAll("/", "-") === dateOf(),
-        ),
-      ).net,
-    }));
+  if (page.value === "members") list = memberRows(data);
   if (page.value === "games")
     list = list.map((g) => ({ ...g, phase: cycleText(g.id) }));
   if (page.value === "draws")
@@ -227,6 +246,7 @@ const visible = computed(() =>
 const money = [
   "priorBalance",
   "today",
+  "totalNet",
   "balance",
   "change",
   "amount",
@@ -236,12 +256,61 @@ const money = [
   "limit",
 ];
 function show(k, v) {
+  if (k === "roundLimit") return v == null ? "沿用全局" : v + " 元";
   if (v == null) return "—";
+  if (k === "ageDays") return v + " 天";
   return money.includes(k)
     ? v.toLocaleString("zh-CN", { minimumFractionDigits: 2 })
     : v || v === 0
       ? v
       : "—";
+}
+// 单次只提交一个主单，避免重复操作。
+const settlingBatch = ref(null);
+/** 确认范围取完整主单，不受列表分页和筛选影响。 */
+async function settleOrder(row) {
+  if (settlingBatch.value != null) return;
+  const pending = db.value.orders.filter(
+    (item) => item.batch === row.batch && item.state === "pending",
+  );
+  const total = pending.reduce(
+    (sum, item) => sum + Math.round(item.amount * 100),
+    0,
+  );
+  try {
+    await ElMessageBox.confirm(
+      row.game +
+        " 第" +
+        row.period +
+        "期，主单 M" +
+        row.batch +
+        " 共 " +
+        pending.length +
+        " 笔未结注单，合计 " +
+        (total / 100).toFixed(2) +
+        " 元。确认按该期正式开奖号码和成交赔率结算？已结算及撤销明细将跳过。",
+      "手动结算",
+      {
+        confirmButtonText: "确认结算",
+        cancelButtonText: "取消",
+        type: "warning",
+      },
+    );
+  } catch {
+    return;
+  }
+  settlingBatch.value = row.batch;
+  try {
+    const result = await operatorApi("manualSettlement", { orderId: row.id });
+    if (result.state === "done") ElMessage.success(result.message);
+    else if (result.state === "pending") ElMessage.warning(result.message);
+    else ElMessage.error(result.message);
+  } catch (e) {
+    ElMessage.error(e.status ? e.message : "未收到回执，请刷新核对结算结果");
+  } finally {
+    await load();
+    settlingBatch.value = null;
+  }
 }
 /** 仅展示当前行可执行的状态操作。 */
 function action(r) {
@@ -254,7 +323,9 @@ async function open(type, row) {
   const request = ++openRequest;
   const next = row
     ? JSON.parse(JSON.stringify(row))
-    : { title: "", body: "", date: dateOf(), status: "草稿" };
+    : type === "新增彩种"
+      ? newGameDraft()
+      : { title: "", body: "", date: dateOf(), status: "草稿" };
   if (type === "编辑" && page.value === "games") {
     try {
       const apis = await operatorApi("editDrawApis", { game: row.id });
@@ -265,6 +336,7 @@ async function open(type, row) {
       return;
     }
   }
+  if (type === "设置限注") next.limitInput = next.roundLimit ?? "";
   mode.value = type;
   amountChange.value = "";
   reason.value = "";
@@ -273,19 +345,39 @@ async function open(type, row) {
 }
 /** 弹窗退出后释放包含完整接口的临时表单。 */
 function clearGameDraft() {
-  if (!dialog.value && mode.value === "编辑" && "latestDrawApi" in draft.value)
-    draft.value = {};
+  if (!dialog.value && "latestDrawApi" in draft.value) draft.value = {};
 }
 const verb = (s) =>
   ({ 正常: "解冻", 已停押: "停押", 进行中: "恢复", 可见: "恢复显示" })[s] || s;
 const editing = computed(() =>
-  ["编辑", "新增公告", "录入开奖"].includes(mode.value),
+  ["编辑", "新增彩种", "新增公告", "录入开奖"].includes(mode.value),
 );
 /** 请求成功后重新读取服务端快照，失败时保留编辑内容。 */
 async function save() {
   if (saving.value) return;
   const section = page.value,
     row = { ...draft.value };
+  if (section === "members" && mode.value === "设置限注") {
+    saving.value = true;
+    try {
+      await operatorApi("setMemberRoundLimit", {
+        member: row.member,
+        previous: row.roundLimit,
+        value: row.limitInput,
+      });
+      dialog.value = false;
+      ElMessage.success(
+        row.limitInput.trim() ? "会员每轮限注已保存" : "已恢复全局限注",
+      );
+    } catch (e) {
+      if (e.status === 409) dialog.value = false;
+      ElMessage.error(e.message);
+    } finally {
+      await load();
+      saving.value = false;
+    }
+    return;
+  }
   if (section === "members" && mode.value === "修改余额") {
     if (previewCents.value === null)
       return ElMessage.warning("请输入非零整数，最多 13 位");
@@ -313,7 +405,14 @@ async function save() {
   if (!["games", "notices"].includes(section)) return;
   saving.value = true;
   try {
+    const create = mode.value === "新增彩种";
     if (section === "games") {
+      if (create) {
+        row.game = row.game.trim();
+        if (!row.game) return ElMessage.warning("请填写彩种名称");
+        if (db.value.games.some((g) => g.game === row.game))
+          return ElMessage.warning("彩种名称已存在");
+      }
       if (
         !Number.isInteger(row.cycleSeconds) ||
         !Number.isInteger(row.seconds) ||
@@ -331,10 +430,19 @@ async function save() {
       if (!reason.value.trim()) return ElMessage.warning("请填写操作原因");
       row.status = config.value[4].find((s) => s !== row.status);
     }
-    await operatorApi("configure", { section, row, reason: reason.value });
+    await operatorApi("configure", {
+      section,
+      row,
+      reason: reason.value,
+      create,
+    });
+    if (create) {
+      reset();
+      q.value = row.game;
+    }
     dialog.value = false;
     await load();
-    ElMessage.success("已保存");
+    ElMessage.success(create ? "彩种已新增，默认停用" : "已保存");
   } catch (e) {
     ElMessage.error(e.message);
   } finally {
@@ -409,6 +517,7 @@ const ranges = {
           v-else-if="page === 'parameters'"
           @rename="$emit('rename', $event)"
         />
+        <PaymentChannels v-else-if="page === 'payments'" />
         <FundReview v-else-if="page === 'funds'" />
         <Agents v-else-if="page === 'agents'" />
         <Rooms v-else-if="page === 'rooms'" />
@@ -424,9 +533,19 @@ const ranges = {
           <template v-if="page !== 'home'">
             <div class="row">
               <h2>{{ config[0] }}</h2>
+              <el-button
+                v-if="page === 'games'"
+                type="primary"
+                :icon="Plus"
+                @click="open('新增彩种')"
+                >新增彩种</el-button
+              >
               <PcRuleEditor
                 v-if="page === 'rules'"
                 ref="ruleEditor"
+                :games="db.games"
+                :rules="db.rules"
+                :filter-game="game"
                 @saved="load"
               />
               <el-button
@@ -461,7 +580,9 @@ const ranges = {
                 v-model="q"
                 clearable
                 :prefix-icon="Search"
-                placeholder="搜索当前列表"
+                :placeholder="
+                  page === 'members' ? '搜索会员或代理账号' : '搜索当前列表'
+                "
               />
               <el-select
                 v-if="columns.includes('game')"
@@ -499,10 +620,11 @@ const ranges = {
               :prop="k"
               :min-width="
                 {
+                  member: page === 'members' ? 190 : 112,
+                  agentLogin: 140,
                   game: 135,
                   officialDrawUrl: 215,
                   schedule: 230,
-                  category: 78,
                   seconds: 145,
                   phase: 235,
                   cycleSeconds: 135,
@@ -514,7 +636,7 @@ const ranges = {
                 }[k] || 112
               "
               :align="money.includes(k) ? 'right' : 'left'"
-              show-overflow-tooltip
+              :show-overflow-tooltip="page !== 'members' || k !== 'member'"
             >
               <template #default="{ row }"
                 ><GameHours
@@ -554,12 +676,12 @@ const ranges = {
             <el-table-column
               v-if="page !== 'reports'"
               label="操作"
-              fixed="right"
+              :fixed="page === 'members' && compactTable ? false : 'right'"
               :width="
                 page === 'games'
                   ? 220
                   : page === 'members'
-                    ? 205
+                    ? 270
                     : config[4]
                       ? 178
                       : 80
@@ -567,6 +689,9 @@ const ranges = {
               align="center"
               ><template #default="{ row }">
                 <template v-if="page === 'members'">
+                  <el-button link type="primary" @click="open('设置限注', row)"
+                    >设置限注</el-button
+                  >
                   <el-button link type="primary" @click="open('修改余额', row)"
                     >修改余额</el-button
                   >
@@ -578,11 +703,20 @@ const ranges = {
                   >
                 </template>
                 <el-button
-                  v-if="page === 'rules' && row.game === '加拿大PC28'"
+                  v-if="page === 'rules'"
                   link
                   type="primary"
                   @click="ruleEditor.open(row)"
                   >编辑</el-button
+                >
+                <el-button
+                  v-if="page === 'orders' && row.state === 'pending'"
+                  link
+                  type="primary"
+                  :loading="settlingBatch === row.batch"
+                  :disabled="settlingBatch != null"
+                  @click="settleOrder(row)"
+                  >手动结算</el-button
                 >
                 <el-button link type="primary" @click="open('详情', row)"
                   >详情</el-button
@@ -649,6 +783,8 @@ const ranges = {
         ><div
           v-if="
             labels[k] &&
+            mode !== '新增彩种' &&
+            (mode !== '设置限注' || k === 'member') &&
             (mode !== '修改余额' || ['member', 'balance'].includes(k)) &&
             (!editing || !fields.includes(k))
           "
@@ -676,6 +812,30 @@ const ranges = {
         :row="draft"
       />
       <el-form v-if="mode !== '详情'" label-position="top">
+        <template v-if="mode === '新增彩种'">
+          <el-form-item label="彩种名称" required
+            ><el-input
+              v-model="draft.game"
+              maxlength="48"
+              placeholder="请输入唯一的彩种名称"
+          /></el-form-item>
+          <p>新增后默认停用。正式采集、客户端入口和投注结算需单独适配。</p>
+        </template>
+        <template v-if="mode === '设置限注'">
+          <el-form-item label="每轮限注">
+            <el-input
+              v-model="draft.limitInput"
+              clearable
+              inputmode="decimal"
+              placeholder="留空沿用全局，最多两位小数"
+            >
+              <template #append>元</template>
+            </el-input>
+          </el-form-item>
+          <p>
+            填写后优先使用该会员限额，可高于全局限注。每个彩种每期独立累计，已下注金额仍计入。清空后恢复全局设置。
+          </p>
+        </template>
         <template v-if="mode === '修改余额'">
           <el-form-item label="增减金额" required>
             <el-input
@@ -707,6 +867,9 @@ const ranges = {
                 Object.assign(draft, {
                   cycleSeconds: $event.cycle,
                   seconds: $event.seconds,
+                  ...($event.collection
+                    ? { collection: { ...$event.collection } }
+                    : {}),
                 })
               "
               @change="draft.schedule = $event"
@@ -746,7 +909,48 @@ const ranges = {
               :maxlength="k === 'code' ? 3 : k === 'title' ? 100 : 2000"
             /> </el-form-item
         ></template>
+        <template v-if="editing && page === 'games' && draft.collection">
+          <el-form-item label="开奖号码位数"
+            ><el-input-number
+              v-model="draft.collection.digits"
+              :min="1"
+              :max="16"
+              :precision="0"
+              :disabled="!!draft.collection.type"
+          /></el-form-item>
+          <el-form-item label="开奖后延迟（秒）"
+            ><el-input-number
+              v-model="draft.collection.delay"
+              :min="0"
+              :max="3600"
+              :precision="0"
+          /></el-form-item>
+          <el-form-item label="期号规则"
+            ><el-select v-model="draft.collection.numbering"
+              ><el-option label="连续期号" value="serial" /><el-option
+                label="日期 + 三位序号"
+                value="date3" /></el-select
+          ></el-form-item>
+          <el-form-item label="休市开始"
+            ><el-input
+              v-model="draft.collection.breakStart"
+              type="time"
+              step="1"
+              clearable
+          /></el-form-item>
+          <el-form-item label="休市结束"
+            ><el-input
+              v-model="draft.collection.breakEnd"
+              type="time"
+              step="1"
+              clearable
+            /><small
+              >无休市请同时留空。每日重编或休市需使用北京或台北时间的同日时段。</small
+            ></el-form-item
+          >
+        </template>
         <el-form-item
+          v-if="mode !== '设置限注'"
           :label="mode === '修改余额' ? '调账原因' : '操作备注'"
           :required="!editing"
           ><el-input
@@ -764,7 +968,11 @@ const ranges = {
           :loading="saving"
           @click="save"
           >确认{{
-            editing ? "保存" : mode === "修改余额" ? "修改" : mode
+            editing || mode === "设置限注"
+              ? "保存"
+              : mode === "修改余额"
+                ? "修改"
+                : mode
           }}</el-button
         ></template
       >
