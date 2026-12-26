@@ -40,6 +40,19 @@ diff -q "$dir/fresh" "$dir/upgraded"
 "${client[@]}" -e "CREATE DATABASE future; CREATE TABLE future.schema_versions LIKE fresh.schema_versions; INSERT INTO future.schema_versions SELECT * FROM fresh.schema_versions; INSERT INTO future.schema_versions(version_no) VALUES($latest+1)"
 if apply future 2>/dev/null; then echo "错误接管高版本库"; exit 1; fi
 
+# 旧版已发布公告升级后保留原分类语义；模拟加列成功但版本登记中断。
+"${client[@]}" -e "CREATE DATABASE notice_upgrade CHARACTER SET utf8mb4"
+prefix notice_upgrade 28 >/dev/null
+"${client[@]}" notice_upgrade <<'SQL'
+INSERT INTO operators(login,password_hash,role_code) VALUES('noticeFixture','x','admin');
+INSERT INTO announcements(title,body,author_id,published_at) VALUES('old','legacy',LAST_INSERT_ID(),'2025-01-01');
+SQL
+prefix notice_upgrade 29 >/dev/null
+[ "$("${client[@]}" -N notice_upgrade -e "SELECT COUNT(*) FROM announcements WHERE category='home' AND body='legacy' AND published_at='2025-01-01'")" = 1 ]
+"${client[@]}" notice_upgrade -e "UPDATE announcements SET category='ad'; DELETE FROM schema_versions WHERE version_no=29"
+prefix notice_upgrade 29 >/dev/null
+[ "$("${client[@]}" -N notice_upgrade -e "SELECT COUNT(*) FROM announcements WHERE category='ad'")" = 1 ]
+
 # 回调域名升级只沿用唯一旧值，冲突时不选择任意一个站点。
 for db in one_site mixed_sites; do
  "${client[@]}" -e "CREATE DATABASE $db CHARACTER SET utf8mb4"

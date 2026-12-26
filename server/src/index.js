@@ -9,7 +9,7 @@ const [schema] = await rows(
   pool,
   "SELECT MAX(version_no) version FROM schema_versions",
 );
-if (!schema.version || schema.version < 28) throw Error("请先完成数据库迁移");
+if (!schema.version || schema.version < 30) throw Error("请先完成数据库迁移");
 await bindGames(pool);
 // 两个环境各自保存开关，生产首次启动不会沿用开发机开启的测试房间。
 const production = process.env.NODE_ENV === "production";

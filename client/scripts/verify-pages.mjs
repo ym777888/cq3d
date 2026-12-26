@@ -95,7 +95,7 @@ async function verify(){
    }
    if(['/home','/mobile/profile','/results?layout=mobile'].includes(page.path)){
     const tabs=html.split('aria-label="底部导航"')[1]?.split('</nav>')[0] || '';
-    if(!/购彩.*开奖.*客服.*我的/s.test(tabs) || (tabs.match(/aria-current="page"/g)||[]).length!==1)throw new Error(page.path+' 底部导航缺失或选中项异常');
+    if(!/购彩.*开奖.*奖励.*客服.*我的/s.test(tabs) || (tabs.match(/aria-current="page"/g)||[]).length!==1)throw new Error(page.path+' 底部导航缺失或选中项异常');
    }
    if(overview){
     const list=html.split('aria-label="各彩种最新开奖"')[1]?.split('</section>')[0] || '';

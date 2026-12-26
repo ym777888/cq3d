@@ -8,6 +8,11 @@ import {
   requestFunds,
   reviewFunds,
 } from "./funds.js";
+import {
+  uploadAdImage,
+  publishedAdImage,
+  previewAdImage,
+} from "./ad-images.js";
 import { saveGameRules } from "./game-rules.js";
 import {
   pcBook,
@@ -29,6 +34,7 @@ import { room } from "./room.js";
 import { grantAccess, readMember } from "./access.js";
 import {
   profile,
+  rewardPage,
   memberDraws,
   latestDraws,
   preferences,
@@ -178,9 +184,23 @@ export function createApp(
       res.json(await readMember(pool, req));
     },
   );
+  // 图片标签无法携带页面凭据。会员只可从同源读取已发布广告中的图片，后台预览走独立的管理接口。
+  app.get("/api/ad-images/:id.webp", async (req, res) => {
+    const cookie = parse(req.headers.cookie || "").cq3d_member;
+    check(cookie, "请重新登录", 401);
+    const image = await publishedAdImage(pool, req.params.id, digest(cookie));
+    res
+      .set({
+        "Cache-Control": "private, no-store",
+        "X-Content-Type-Options": "nosniff",
+        "Cross-Origin-Resource-Policy": "same-origin",
+      })
+      .type("image/webp")
+      .send(image);
+  });
   // 大文本仅对持有有效管理员凭据的保存请求放宽解析上限，预留 JSON 转义空间。
   app.post(
-    "/api/saveParameter",
+    ["/api/saveParameter", "/api/uploadAdImage"],
     async (req, res, next) => {
       const page = req.get("x-cq3d-page");
       const cookie = parse(req.headers.cookie || "").cq3d_operator;
@@ -193,7 +213,10 @@ export function createApp(
       check(admin, "请重新登录", 401);
       next();
     },
-    express.json({ limit: "25mb" }),
+    (req, res, next) =>
+      express.json({
+        limit: req.path === "/api/uploadAdImage" ? "7mb" : "25mb",
+      })(req, res, next),
   );
   // 在解析表单前开始记录，格式错误和超限请求也能追踪。
   app.post(
@@ -560,6 +583,10 @@ export function createApp(
         await live.cycles.reload();
         return res.json({ cycles: live.cycles.list(), now: now() });
       }
+      if (op === "uploadAdImage")
+        return res.json(await uploadAdImage(pool, user.id, b.image));
+      if (op === "previewAdImage")
+        return res.json(await previewAdImage(pool, b.id));
       if (op === "configure") {
         const result = await configure(pool, user.id, b);
         if (b.section === "games") {
@@ -630,6 +657,7 @@ export function createApp(
         check(b.account === user.login, "登录账号已改变，请刷新页面", 409);
         return res.json(await personalReport(pool, user.id, b.range, now()));
       }
+      if (op === "rewards") return res.json(await rewardPage(pool, b.page));
       if (op === "latestDraws") return res.json(await latestDraws(pool));
       if (op === "drawHistory")
         return res.json(await memberDraws(pool, b.game ?? "", b.limit));

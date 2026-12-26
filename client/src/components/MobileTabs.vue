@@ -1,35 +1,48 @@
 <script setup lang="ts">
-/** 四个一级页面使用同一导航。游戏房间保留底部投注操作区。 */
+/** 一级页面共用底部导航。奖励只打开弹窗，不改变当前页面和选中项。 */
 import { useRoute, useRouter } from "vue-router";
-import { Headset, ShoppingCart, Trophy, UserRound } from "lucide-vue-next";
+import {
+  Gift,
+  Headset,
+  ShoppingCart,
+  Trophy,
+  UserRound,
+} from "lucide-vue-next";
+const emit = defineEmits<{ rewards: [] }>();
 const route = useRoute(),
   router = useRouter();
 const tabs = [
   { name: "购彩", icon: ShoppingCart, path: "/home" },
   { name: "开奖", icon: Trophy, path: "/results" },
+  { name: "奖励", icon: Gift, path: null },
   { name: "客服", icon: Headset, path: "/mobile/service" },
   { name: "我的", icon: UserRound, path: "/mobile/profile" },
 ];
+/** 保留开奖历史返回总览的行为，奖励弹窗交给全局弹窗容器处理。 */
+function select(path: string | null) {
+  if (path === null) return emit("rewards");
+  if (route.path !== path || (path === "/results" && route.query.game))
+    void router.push({
+      path,
+      query: path === "/results" ? { layout: "mobile" } : {},
+    });
+}
 </script>
 <template>
   <nav class="mobile-tabs" aria-label="底部导航">
     <button
       v-for="tab in tabs"
-      :key="tab.path"
+      :key="tab.name"
+      :aria-haspopup="tab.path === null ? 'dialog' : undefined"
       :aria-current="route.path === tab.path ? 'page' : undefined"
-      @click="
-        (route.path !== tab.path ||
-          (tab.path === '/results' && route.query.game)) &&
-        router.push({
-          path: tab.path,
-          query: tab.path === '/results' ? { layout: 'mobile' } : {},
-        })
-      "
+      @click="select(tab.path)"
     >
       <component
         :is="tab.icon"
         aria-hidden="true"
-        :fill="tab.name === '客服' ? 'none' : 'currentColor'"
+        :fill="
+          tab.name === '客服' || tab.name === '奖励' ? 'none' : 'currentColor'
+        "
         :stroke-width="1.6"
       />
       {{ tab.name }}
@@ -45,7 +58,7 @@ const tabs = [
   z-index: 29;
   width: min(100%, var(--mobile-max));
   display: grid;
-  grid-template-columns: repeat(4, 1fr);
+  grid-template-columns: repeat(5, 1fr);
   border-top: 1px solid #ddd;
   background: #f7f7fa;
   padding-bottom: env(safe-area-inset-bottom);

@@ -18,7 +18,7 @@ try {
         pool,
         "SELECT MAX(version_no) version FROM schema_versions",
       );
-      if (!(schema.version >= 28)) throw Error("请先完成数据库迁移");
+      if (!(schema.version >= 30)) throw Error("请先完成数据库迁移");
       await bindGames(pool);
       const worker = await startLottery(pool);
       started = true;

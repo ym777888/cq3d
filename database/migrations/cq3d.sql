@@ -7,7 +7,7 @@ CREATE PROCEDURE cq3d_apply_schema_updates()
 SQL SECURITY INVOKER
 BEGIN
   DECLARE v INT DEFAULT 0;
-  DECLARE latest INT DEFAULT 28;
+  DECLARE latest INT DEFAULT 30;
   DECLARE has_versions INT DEFAULT 1;
   DECLARE version_count INT DEFAULT 0;
   DECLARE first_version INT DEFAULT 0;
@@ -911,6 +911,28 @@ BEGIN
       INDEX(state,id), INDEX(batch_id,state)
     );
     INSERT INTO schema_versions(version_no) VALUES (28);
+  END IF;
+
+  -- version 29
+  IF v < 29 THEN
+    -- 旧公告沿用首页展示，保留原正文、作者和发布时间。兼容加列后中断重试。
+    IF NOT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema=DATABASE() AND table_name='announcements' AND column_name='category') THEN
+      ALTER TABLE announcements ADD COLUMN category ENUM('home','ad') NOT NULL DEFAULT 'home' COMMENT 'home 首页公告，ad 广告';
+    END IF;
+    INSERT INTO schema_versions(version_no) VALUES (29);
+  END IF;
+
+  -- version 30
+  IF v < 30 THEN
+    -- 正文只存站内引用，图片按重新编码后的内容去重，迁移不改写任何旧公告。
+    CREATE TABLE IF NOT EXISTS ad_images (
+      id CHAR(64) CHARACTER SET ascii COLLATE ascii_bin PRIMARY KEY,
+      content MEDIUMBLOB NOT NULL,
+      operator_id BIGINT UNSIGNED NOT NULL,
+      created_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3),
+      FOREIGN KEY(operator_id) REFERENCES operators(id)
+    ) ENGINE=InnoDB;
+    INSERT INTO schema_versions(version_no) VALUES (30);
   END IF;
 
   -- end versions

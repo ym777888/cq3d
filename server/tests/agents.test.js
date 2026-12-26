@@ -10,6 +10,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createHash, randomUUID, randomBytes } from "node:crypto";
 import mysql from "mysql2/promise";
+import sharp from "sharp";
 import { createHttpServer } from "../src/app.js";
 
 /** 只在 check-db 创建的临时 fresh 库中运行，无固定账号或生产验证码后门。 */
@@ -70,6 +71,14 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
     let cookie = "",
       pageKey = "";
     return async (op, body = {}, expected = 200, omitPage = false) => {
+      if (op.startsWith("/api/ad-images/")) {
+        const image = await fetch(
+          "http://127.0.0.1:" + target.address().port + op,
+          { headers: { cookie } },
+        );
+        assert.equal(image.status, expected);
+        return image;
+      }
       const res = await fetch(
         "http://127.0.0.1:" + target.address().port + "/api/" + op,
         {
@@ -449,6 +458,7 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
   );
   assert.equal(overview.orders.length, 0);
   assert.equal(overview.members.length, 2);
+  assert.deepEqual(overview.noticeCategories, { home: "首页公告", ad: "广告" });
   assert.deepEqual(
     Object.fromEntries(overview.members.map((m) => [m.member, m.agentLogin])),
     { user1: a.login, user2: null },
@@ -627,7 +637,7 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
   const prefix = "<!--cq3d:rich-->";
   const rich =
     prefix +
-    '<p><strong><span style="color: rgb(255, 0, 0); font-size: 24px;">投注</span></strong></p><ol><li><p>说明</p></li></ol>';
+    '<h3 style="text-align: center;">标题</h3><p style="text-align: right;"><strong><span style="color: rgb(255, 0, 0); font-size: 24px;">投注</span></strong></p><ol><li><p style="text-align: justify;">说明</p></li></ol>';
   const editDescription = (bettingRules, status = 200) =>
     admin("saveGameRules", { game: gameRow.id, bettingRules }, status);
   await editDescription(rich);
@@ -644,6 +654,8 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
     '<span style="font-size: 99px;">a</span>',
     '<span style="color: rgb(500, 0, 0)">a</span>',
     '<p style="color: #123456">a</p>',
+    '<p style="text-align: center; position: fixed">a</p>',
+    '<h3 style="text-align: inherit">a</h3>',
     "<script>1</script>",
     "<p>" + "字".repeat(5001) + "</p>",
   ]) {
@@ -653,16 +665,130 @@ test("注册归属、正式数据查询及历史数据隔离", async (t) => {
   await editDescription(prefix + "<p><br></p>");
   assert.deepEqual(await currentGame(), cleared);
   const notice = (await admin("operations")).notices[0];
+  assert.equal(notice.category, "home");
   await admin("configure", {
     section: "notices",
     row: { ...notice, status: "已发布" },
   });
   assert.equal((await member("account")).notices[0].title, "draft");
+  const [published] = (await admin("operations")).notices;
+  await admin("configure", {
+    section: "notices",
+    row: { ...published, title: "updated", body: "updated body" },
+  });
+  assert.deepEqual((await admin("operations")).notices, [
+    { ...published, title: "updated", body: "updated body" },
+  ]);
+  assert.equal((await member("account")).notices[0].body, "updated body");
+  const updateNotice = (body, status = 200) =>
+    admin(
+      "configure",
+      { section: "notices", row: { ...published, body } },
+      status,
+    );
+  await updateNotice(prefix + "<p>" + "字".repeat(16000) + "</p>");
+  await updateNotice(rich);
+  for (const html of [
+    "<p><br></p>",
+    "<p>" + "字".repeat(16001) + "</p>",
+    "<p>" + "&amp;".repeat(15000) + "</p>",
+    "<p onclick='bad()'>内容</p>",
+    "<img src='x'>",
+    "<script>1</script>",
+  ])
+    await updateNotice(prefix + html, 400);
+  assert.equal((await member("account")).notices[0].body, rich);
   await admin("configure", {
     section: "notices",
     row: { ...notice, status: "草稿" },
   });
   assert.deepEqual((await member("account")).notices, []);
+  // 奖励单独分页，草稿、撤回和首页公告不得混入。
+  await alice("rewards", {}, 403);
+  await member("rewards", { page: 0 }, 400);
+  await member("rewards", { page: 1.5 }, 400);
+  const saveNotice = (row, status = 200) =>
+    admin("configure", { section: "notices", row }, status);
+  await saveNotice({ category: "invalid", title: "test", body: "test" }, 400);
+  await saveNotice({ category: "ad", title: "ad", body: rich });
+  const [ad] = (await admin("operations")).notices;
+  assert.equal(ad.category, "ad");
+  assert.deepEqual(await member("rewards"), { page: 1, total: 0, item: null });
+  await saveNotice({ ...ad, status: "已发布" });
+  await saveNotice({
+    ...ad,
+    category: undefined,
+    status: "已发布",
+    title: "updated ad",
+  });
+  assert.deepEqual((await member("account")).notices, []);
+  const [publishedAd] = (await admin("operations")).notices;
+  assert.equal(publishedAd.category, "ad");
+  assert.equal(publishedAd.status, "已发布");
+  assert.deepEqual(await member("rewards"), {
+    page: 1,
+    total: 1,
+    item: { id: ad.id, title: "updated ad", body: rich },
+  });
+  await saveNotice({ ...publishedAd, category: "home" });
+  assert.equal((await member("rewards")).total, 0);
+  assert.equal((await member("account")).notices[0].body, rich);
+  await saveNotice(publishedAd);
+  await saveNotice({ category: "ad", title: "newer", body: "new body" });
+  const [secondAd] = (await admin("operations")).notices;
+  await saveNotice({ ...secondAd, status: "已发布" });
+  const rewards = await member("rewards");
+  assert.equal(rewards.total, 2);
+  assert.equal(rewards.item.title, "newer");
+  assert.equal((await member("rewards", { page: 2 })).item.id, ad.id);
+  await saveNotice(secondAd);
+  assert.equal((await member("rewards", { page: 2 })).page, 1);
+  assert.deepEqual((await member("account")).notices, []);
+  // 草稿图片受管理会话保护，会员只能查看已发布广告引用的图片。
+  const image = (
+    await sharp({
+      create: { width: 6, height: 8, channels: 3, background: "red" },
+    })
+      .png()
+      .toBuffer()
+  ).toString("base64");
+  await member("uploadAdImage", { image }, 403);
+  await admin("uploadAdImage", { image }, 403, true);
+  await admin(
+    "uploadAdImage",
+    { image: Buffer.from("<svg/>").toString("base64") },
+    400,
+  );
+  await admin(
+    "uploadAdImage",
+    { image: Buffer.from([255, 216, 255]).toString("base64") },
+    400,
+  );
+  const { src } = await admin("uploadAdImage", { image });
+  assert.deepEqual(await admin("uploadAdImage", { image }), { src });
+  const imageId = src.split("/").pop().split(".")[0];
+  const imagePreview = await admin("previewAdImage", { id: imageId });
+  await member("previewAdImage", { id: imageId }, 403);
+  const imageBody = prefix + '<p><img src="' + src + '"></p>';
+  await saveNotice({ ...secondAd, body: imageBody });
+  await member(src, {}, 404);
+  for (const body of [
+    prefix + '<img src="https://example.org/file.png">',
+    prefix + '<img src="' + src + '" onload="bad()">',
+    prefix + '<img src="/api/ad-images/' + "0".repeat(64) + '.webp">',
+  ])
+    await saveNotice({ ...secondAd, body }, 400);
+  await saveNotice({ ...secondAd, body: imageBody, category: "home" }, 400);
+  await editDescription(imageBody, 400);
+  await saveNotice({ ...secondAd, body: imageBody, status: "已发布" });
+  assert.equal((await member("rewards")).item.body, imageBody);
+  const uploaded = await member(src);
+  assert.equal(uploaded.headers.get("content-type"), "image/webp");
+  const dataImage = Buffer.from(await uploaded.arrayBuffer());
+  assert.equal(dataImage.toString("base64"), imagePreview.image);
+  assert.equal((await sharp(dataImage).metadata()).format, "webp");
+  await saveNotice({ ...secondAd, body: imageBody });
+  await member(src, {}, 404);
   const memberLimit = { member: "user1", previous: null, value: "2500.50" };
   const storedLimit = async () =>
     (await admin("operations")).members.find((m) => m.member === "user1")

@@ -9,6 +9,7 @@ import {
 } from "vue";
 import { ElMessage, ElMessageBox } from "element-plus";
 import { Search, Fold, Expand, Plus, Download } from "@element-plus/icons-vue";
+import { richPreview } from "./rich-text";
 import { pages, labels } from "./pages";
 import { newGameDraft, parseDrawUrl, stats, memberRows, dateOf } from "./model";
 import { operatorApi } from "./operator";
@@ -33,6 +34,10 @@ const ruleEditor = ref();
 const GameRulesEditor = defineAsyncComponent(
   () => import("./GameRulesEditor.vue"),
 );
+const RichTextEditor = defineAsyncComponent(
+  () => import("./RichTextEditor.vue"),
+);
+const noticeEditor = ref(null);
 const rulesGame = ref(null);
 const db = ref(null),
   error = ref(""),
@@ -102,9 +107,14 @@ const page = ref("home"),
   collapsed = ref(innerWidth < 900),
   q = ref(""),
   game = ref(""),
+  category = ref(""),
   status = ref(""),
   dates = ref([]),
   current = ref(1);
+// 旧服务没有广告隔离能力，升级前只允许保存首页公告。
+const noticeCategories = computed(
+  () => db.value?.noticeCategories ?? { home: "首页公告" },
+);
 const config = computed(() => pages[page.value]);
 const columns = computed(() =>
   (page.value === "home" ? pages.orders : config.value)[2].split(" "),
@@ -116,6 +126,7 @@ const ledgerMember = ref(""),
   amountChange = ref("");
 /** 流水编号与注单编号分开标注，避免把人工调账当成订单。 */
 function label(k) {
+  if (page.value === "notices" && k === "id") return "公告编号";
   if (page.value === "games" && k === "id") return "彩种编码";
   return page.value === "ledger"
     ? { id: "流水编号", balance: "变动后余额" }[k] || labels[k]
@@ -137,7 +148,7 @@ const dialog = ref(false),
   reason = ref("");
 /** 切换模块时清除上个列表的过滤条件。 */
 function reset() {
-  q.value = game.value = status.value = "";
+  q.value = game.value = status.value = category.value = "";
   dates.value = [];
   ledgerMember.value = "";
   current.value = 1;
@@ -206,7 +217,10 @@ watch(
     }
   },
 );
-watch([q, game, status, dates, ledgerMember], () => (current.value = 1));
+watch(
+  [q, game, category, status, dates, ledgerMember],
+  () => (current.value = 1),
+);
 const inRange = (r) =>
   !dates.value?.length ||
   (r.date >= dates.value[0] && r.date <= dates.value[1]);
@@ -232,6 +246,7 @@ const rows = computed(() => {
     (r) =>
       (!ledgerMember.value || r.member === ledgerMember.value) &&
       (!game.value || r.game === game.value) &&
+      (!category.value || (r.category ?? "home") === category.value) &&
       (!status.value || r.status === status.value) &&
       (!r.date || inRange(r)) &&
       Object.values(r)
@@ -256,6 +271,8 @@ const money = [
   "limit",
 ];
 function show(k, v) {
+  if (k === "category") return noticeCategories.value[v ?? "home"] ?? "—";
+  if (page.value === "notices" && k === "body") return richPreview(v);
   if (k === "roundLimit") return v == null ? "沿用全局" : v + " 元";
   if (v == null) return "—";
   if (k === "ageDays") return v + " 天";
@@ -326,6 +343,7 @@ async function open(type, row) {
     : type === "新增彩种"
       ? newGameDraft()
       : { title: "", body: "", date: dateOf(), status: "草稿" };
+  if (page.value === "notices") next.category ??= category.value || "home";
   if (type === "编辑" && page.value === "games") {
     try {
       const apis = await operatorApi("editDrawApis", { game: row.id });
@@ -424,8 +442,18 @@ async function save() {
       delete row.bettingRules;
       row.schedule = normalizeSchedule(row.game, row.schedule);
       row.officialDrawUrl = parseDrawUrl(row.officialDrawUrl);
-    } else if (!row.title?.trim() || !row.body?.trim())
-      return ElMessage.warning("请填写公告标题和正文");
+    } else {
+      if (editing.value) {
+        if (!noticeEditor.value) return ElMessage.warning("正文编辑器加载中");
+        if (noticeEditor.value.uploading)
+          return ElMessage.warning("请等待图片上传完成");
+        if (noticeEditor.value.length > 16000)
+          return ElMessage.warning("公告正文不能超过 16000 字");
+        row.body = noticeEditor.value.read();
+      }
+      if (!row.title?.trim() || !row.body?.trim())
+        return ElMessage.warning("请填写公告标题和正文");
+    }
     if (!editing.value) {
       if (!reason.value.trim()) return ElMessage.warning("请填写操作原因");
       row.status = config.value[4].find((s) => s !== row.status);
@@ -592,6 +620,19 @@ const ranges = {
                 ><el-option v-for="v in games" :key="v" :value="v"
               /></el-select>
               <el-select
+                v-if="page === 'notices'"
+                v-model="category"
+                placeholder="全部分类"
+                clearable
+              >
+                <el-option
+                  v-for="(name, code) in noticeCategories"
+                  :key="code"
+                  :label="name"
+                  :value="code"
+                />
+              </el-select>
+              <el-select
                 v-if="config[4]"
                 v-model="status"
                 placeholder="全部状态"
@@ -729,15 +770,11 @@ const ranges = {
                   >规则</el-button
                 >
                 <el-button
-                  v-if="
-                    fields.length &&
-                    ['games', 'notices'].includes(page) &&
-                    row.status !== '已发布'
-                  "
+                  v-if="['games', 'notices'].includes(page)"
                   link
                   type="primary"
                   @click="open('编辑', row)"
-                  >编辑</el-button
+                  >{{ page === "notices" ? "修改" : "编辑" }}</el-button
                 >
                 <el-button
                   v-if="action(row)"
@@ -774,9 +811,15 @@ const ranges = {
     <el-dialog
       v-model="dialog"
       @closed="clearGameDraft"
-      :title="mode"
-      :width="page === 'games' ? 'min(560px,94vw)' : 'min(490px,94vw)'"
-      :top="page === 'games' ? '4vh' : '15vh'"
+      :title="page === 'notices' && mode === '编辑' ? '修改公告' : mode"
+      :width="
+        page === 'notices'
+          ? 'min(960px,94vw)'
+          : page === 'games'
+            ? 'min(560px,94vw)'
+            : 'min(490px,94vw)'
+      "
+      :top="['games', 'notices'].includes(page) ? '4vh' : '15vh'"
       destroy-on-close
     >
       <template v-for="(v, k) in draft" :key="k"
@@ -796,6 +839,13 @@ const ranges = {
             :row="draft"
             :now="now"
             detailed
+          /><RichTextEditor
+            v-else-if="page === 'notices' && k === 'body'"
+            readonly
+            label="公告正文"
+            class="notice-preview"
+            :allow-images="draft.category === 'ad'"
+            :initial="v"
           /><a
             v-else-if="k === 'officialDrawUrl' && v"
             class="draw-url"
@@ -899,13 +949,36 @@ const ranges = {
               :max="ranges[k][1]"
               :precision="ranges[k][2]"
             />
+            <template v-else-if="k === 'category'">
+              <el-radio-group v-model="draft.category" aria-label="公告分类">
+                <el-radio
+                  v-for="(name, code) in noticeCategories"
+                  :key="code"
+                  :value="code"
+                  >{{ name }}</el-radio
+                >
+              </el-radio-group>
+            </template>
             <el-select v-else-if="k === 'api'" v-model="draft.api"
               ><el-option value="开通" /><el-option value="关闭"
             /></el-select>
+            <template v-else-if="k === 'body'">
+              <RichTextEditor
+                :ref="(el) => (noticeEditor = el)"
+                :key="draft.id ?? 'new'"
+                class="notice-editor"
+                :allow-images="draft.category === 'ad'"
+                allow-source
+                label="公告正文"
+                :initial="draft.body"
+              />
+              <small class="notice-count"
+                >{{ noticeEditor?.length ?? 0 }} / 16000</small
+              >
+            </template>
             <el-input
               v-else
               v-model="draft[k]"
-              :type="k === 'body' ? 'textarea' : 'text'"
               :maxlength="k === 'code' ? 3 : k === 'title' ? 100 : 2000"
             /> </el-form-item
         ></template>

@@ -989,15 +989,12 @@
   line-height: 1.8;
 }
 .home-announcement {
+  display: flow-root;
   overflow-wrap: anywhere;
   margin-bottom: 16px;
 }
-.home-announcement:first-child {
-  padding-top: 0;
-}
 .home-announcement p {
-  white-space: pre-wrap;
-  margin: 12px 0 0;
+  margin: 0;
   font-size: 15px;
 }
 .reference-footer {

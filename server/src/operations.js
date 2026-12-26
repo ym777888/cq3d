@@ -2,6 +2,7 @@ import { insertSscPrices } from "./cqssc-odds.js";
 import { collectionConfig } from "./draw-plan.js";
 import { randomBytes } from "node:crypto";
 import { drawGameSql, sourceUrl } from "./draw-source.js";
+import { richText } from "./rich-text.js";
 import { ruleDescription } from "./game-rules.js";
 import { historyStart } from "./draw-history.js";
 import { apiSummary, sealApi } from "./draw-api.js";
@@ -13,6 +14,9 @@ import { records } from "./orders.js";
 export function accountAgeSql(column) {
   return `GREATEST(0, FLOOR((UNIX_TIMESTAMP()+28800)/86400) - FLOOR((UNIX_TIMESTAMP(${column})+28800)/86400))`;
 }
+
+// 管理端只开放当前 API 已支持的公告分类，防止旧服务把广告当成首页公告。
+const noticeCategories = { home: "首页公告", ad: "广告" };
 
 /** 后台数据只投影运营所需字段，排除凭据、旧聊天、历史试运行订单和追单。 */
 export async function operations(pool) {
@@ -50,7 +54,7 @@ export async function operations(pool) {
   );
   const notices = await rows(
     pool,
-    `SELECT id,title,body,DATE_FORMAT(published_at+INTERVAL 8 HOUR,'%Y-%m-%d') date,IF(published_at IS NULL,'草稿','已发布') status FROM announcements ORDER BY id DESC`,
+    `SELECT id,category,title,body,DATE_FORMAT(published_at+INTERVAL 8 HOUR,'%Y-%m-%d') date,IF(published_at IS NULL,'草稿','已发布') status FROM announcements ORDER BY id DESC`,
   );
   const logs = await rows(
     pool,
@@ -74,6 +78,7 @@ export async function operations(pool) {
     rules,
     draws,
     notices,
+    noticeCategories,
     logs,
     messages: [],
   };
@@ -267,27 +272,51 @@ export async function configure(
       );
     } else {
       check(!row.id || ["草稿", "已发布"].includes(row.status), "公告状态无效");
+      // 旧管理端未传分类时，新公告默认首页，更新保留数据库中的原分类。
+      check(
+        row.category === undefined ||
+          (typeof row.category === "string" &&
+            Object.hasOwn(noticeCategories, row.category)),
+        "公告分类无效",
+      );
+      const images = row.category === "ad" ? new Set() : null;
+      const body = richText(row.body, "公告正文", 16000, images);
+      if (images?.size) {
+        const ids = [...images];
+        const found = await rows(
+          c,
+          "SELECT id FROM ad_images WHERE id IN (" +
+            ids.map(() => "?").join(",") +
+            ")",
+          ids,
+        );
+        check(found.length === ids.length, "广告图片不存在，请重新上传");
+      }
       check(
         typeof row.title === "string" &&
           row.title.trim() &&
           row.title.length <= 100 &&
-          typeof row.body === "string" &&
-          row.body.trim() &&
-          row.body.length <= 16000,
+          body.trim(),
         "公告内容无效",
       );
       if (!row.id) {
         const r = await rows(
           c,
-          "INSERT INTO announcements(title,body,author_id) VALUES(?,?,?)",
-          [row.title, row.body, operator],
+          "INSERT INTO announcements(category,title,body,author_id) VALUES(?,?,?,?)",
+          [row.category ?? "home", row.title, body, operator],
         );
         target = r.insertId;
       } else {
         const r = await rows(
           c,
-          "UPDATE announcements SET title=?,body=?,published_at=IF(?,COALESCE(published_at,UTC_TIMESTAMP(3)),NULL) WHERE id=?",
-          [row.title, row.body, row.status === "已发布", row.id],
+          "UPDATE announcements SET category=COALESCE(?,category),title=?,body=?,published_at=IF(?,COALESCE(published_at,UTC_TIMESTAMP(3)),NULL) WHERE id=?",
+          [
+            row.category ?? null,
+            row.title,
+            body,
+            row.status === "已发布",
+            row.id,
+          ],
         );
         check(r.affectedRows, "公告不存在");
       }

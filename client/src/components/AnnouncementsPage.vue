@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RuleText from "./RuleText.vue";
 /** 公告列表供常规页面和房间弹窗复用。 */
 import { store } from "../store";
 </script>
@@ -10,7 +11,7 @@ import { store } from "../store";
       <article v-for="a in store.notices" :key="a.id" class="announcement-item">
         <h3>{{ a.title }}</h3>
         <small>{{ a.published }}</small>
-        <p>{{ a.body }}</p>
+        <RuleText :value="a.body" />
       </article>
     </div>
   </section>

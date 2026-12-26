@@ -13,6 +13,28 @@ import {
   hashPassword,
 } from "./core.js";
 
+/** 奖励弹窗按页读取已发布广告，不把整批富文本附在每次会员同步中。 */
+export async function rewardPage(pool, page = 1) {
+  check(Number.isSafeInteger(page) && page > 0, "奖励页码无效");
+  const filter =
+    " FROM announcements WHERE category='ad' AND published_at<=UTC_TIMESTAMP(3)";
+  return transaction(pool, async (c) => {
+    const [count] = await rows(c, "SELECT COUNT(*) total" + filter);
+    const total = Number(count.total);
+    if (!total) return { page: 1, total, item: null };
+    // 翻页时若末页已被撤回，退回仍可展示的最后一条。
+    const current = Math.min(page, total);
+    const [item] = await rows(
+      c,
+      "SELECT id,title,body" +
+        filter +
+        " ORDER BY published_at DESC,id DESC LIMIT 1 OFFSET ?",
+      [String(current - 1)],
+    );
+    return { page: current, total, item };
+  });
+}
+
 /** 仅返回当前会员的设置及已发布公告，不把密码摘要或其他会员资料带入快照。 */
 export async function profile(pool, id) {
   const [member] = await rows(
@@ -20,9 +42,10 @@ export async function profile(pool, id) {
     `SELECT preferences,DATE_FORMAT(created_at,'%Y-%m-%d') joined FROM members WHERE id=?`,
     [id],
   );
+  // 广告仅在会员打开奖励时读取，首页公告和手动公告列表共用下列查询。
   const notices = await rows(
     pool,
-    `SELECT id,title,body,DATE_FORMAT(published_at+INTERVAL 8 HOUR,'%Y-%m-%d %H:%i') published FROM announcements WHERE published_at<=UTC_TIMESTAMP(3) ORDER BY published_at DESC,id DESC LIMIT 100`,
+    `SELECT id,title,body,DATE_FORMAT(published_at+INTERVAL 8 HOUR,'%Y-%m-%d %H:%i') published FROM announcements WHERE category='home' AND published_at<=UTC_TIMESTAMP(3) ORDER BY published_at DESC,id DESC LIMIT 100`,
   );
   const games = await rows(
     pool,

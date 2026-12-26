@@ -6,7 +6,7 @@
 
 1. 备份目标库，选择维护窗口。首次部署先建 utf8mb4 空库。初始化及版本 18 以前的升级需要 MySQL 8.0.16+，完整版本 18 及以上的 MySQL 5.7 库可继续升级。执行账号需有建表、修改结构、查询、插入、更新及创建、执行、删除迁移存储过程的权限。保留过程名 `cq3d_apply_schema_updates` 供脚本专用。
 2. 在 Navicat 中右键目标数据库，选择「运行 SQL 文件」，以 UTF-8 运行整个文件，遇错停止。使用支持 DELIMITER 的执行器，避免拆开执行。命令行可在项目根目录运行 `mysql -u 用户名 -p 目标库 < database/migrations/cq3d.sql`。
-3. 核对结果中的 target_schema、previous_version 和 current_version。当前版本为 28，已在版本 28 的库重复运行会显示 28 → 28。可另查 `SELECT DATABASE(), MAX(version_no) FROM schema_versions`。
+3. 核对结果中的 target_schema、previous_version 和 current_version。当前版本为 30，已在版本 30 的库重复运行会显示 30 → 30。可另查 `SELECT DATABASE(), MAX(version_no) FROM schema_versions`。
 
 ## 版本表检查
 
@@ -48,7 +48,7 @@
 | 订单 | chase_tasks、order_batches、orders | 会员请求键去重，追单每期最多一个批次，逐注保存选号、赔率及退水快照 |
 | 账务 | wallets、ledger_entries | 一人一个钱包，余额非负，事件键唯一，按订单限制同类流水重复入账 |
 | 彩种群聊 | game_room_members、demo_orders | 彩种与会员联合唯一。订单的 room_label 和 accepted_ms 仅由服务端写入，旧订单不补发 |
-| 运营 | announcements、chat_messages、audit_events | 公告关联作者，聊天关联彩种和可选期次，审计关联管理员 |
+| 运营 | announcements、ad_images、chat_messages、audit_events | 公告关联作者，聊天关联彩种和可选期次，审计关联管理员 |
 | 代理与会话 | agents、agent_invite_sequence、agent_members、auth_sessions | 会员仅有一个归属，三类身份会话互斥，按摘要查询 |
 | 模拟消费 | demo_orders、demo_commissions | 会员请求与行号唯一，分成与订单一对一，联合外键核验会员与代理 |
 | 会员服务 | member_api_calls、member_contacts、demo_chase_runs | 只读调用不存凭据，旧好友表仅保留历史结构，模拟追单按任务与期次唯一 |
@@ -66,3 +66,7 @@ games.official_draw_url 为可空的公开查询链接（最长 2048 字符）�
 
 
 - 版本 28 新增 manual_settlements 保存管理员发起的主单结算请求、处理状态和结果。先备份并完整执行统一脚本，再同步更新开奖服务、业务 API 和管理端。升级本身不提交结算请求，也不修改历史订单或余额。
+
+- 版本 29 为 announcements 增加 category，原有公告默认 home（首页公告），ad 为广告。加列后可中断重试，原发布状态和正文不变。升级前备份公告表及版本记录。先切换业务 API 再启用管理端分类功能。旧 API 没有广告过滤能力，在所有旧 API 实例下线前不要发布广告。
+
+- 版本 30 新增 ad_images，存储广告正文引用的 WebP 图片、上传管理员和时间。升级前备份公告及版本记录。原公告无需转换，图片表随数据库备份和恢复。

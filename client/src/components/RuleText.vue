@@ -3,12 +3,23 @@
 import { computed } from "vue";
 import createDOMPurify from "dompurify";
 
-// 独立过滤器不影响其他页面。仅保留文字样式，禁用任意布局与资源引用。
+// 只有奖励弹窗启用图片，且仅允许本站广告图片接口。
 const purifier = createDOMPurify();
 purifier.addHook?.("uponSanitizeAttribute", (node, attr) => {
+  if (attr.attrName === "src") {
+    attr.keepAttr =
+      node.nodeName === "IMG" &&
+      /^\/api\/ad-images\/[a-f0-9]{64}\.webp$/.test(attr.attrValue);
+    return;
+  }
   if (attr.attrName !== "style") return;
   const style = (node as HTMLElement).style;
   const safe: string[] = [];
+  if (
+    (node.nodeName === "P" || node.nodeName === "H3") &&
+    /^(left|center|right|justify)$/.test(style?.textAlign)
+  )
+    safe.push("text-align:" + style.textAlign);
   if (node.nodeName === "SPAN" && style) {
     if (/^rgb\(\d{1,3}, ?\d{1,3}, ?\d{1,3}\)$/.test(style.color))
       safe.push("color:" + style.color);
@@ -19,7 +30,7 @@ purifier.addHook?.("uponSanitizeAttribute", (node, attr) => {
   attr.keepAttr = safe.length > 0;
 });
 
-const props = defineProps<{ value: string }>();
+const props = defineProps<{ value: string; allowImages?: boolean }>();
 const prefix = "<!--cq3d:rich-->";
 const rich = computed(() =>
   props.value.startsWith(prefix)
@@ -36,8 +47,11 @@ const rich = computed(() =>
           "ul",
           "ol",
           "li",
+          ...(props.allowImages ? ["img"] : []),
         ],
-        ALLOWED_ATTR: ["start", "style"],
+        ALLOWED_ATTR: props.allowImages
+          ? ["start", "style", "src"]
+          : ["start", "style"],
         ALLOW_DATA_ATTR: false,
         ALLOW_ARIA_ATTR: false,
       })
@@ -55,6 +69,11 @@ const rich = computed(() =>
 .formatted {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+.formatted :deep(img) {
+  max-width: 100%;
+  height: auto;
+  vertical-align: middle;
 }
 .formatted :deep(p) {
   margin: 0;

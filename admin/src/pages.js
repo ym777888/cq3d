@@ -76,8 +76,8 @@ export const pages = {
   notices: [
     "公告管理",
     Bell,
-    "title body date status",
-    "title body",
+    "category title body date status",
+    "category title body",
     ["草稿", "已发布"],
   ],
   messages: [
@@ -132,6 +132,7 @@ export const labels = {
   limit: "单注上限",
   code: "开奖号码",
   total: "和值",
+  category: "分类",
   title: "标题",
   body: "正文",
   time: "操作时间",

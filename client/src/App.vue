@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import RewardPanel from "./components/RewardPanel.vue";
+import RuleText from "./components/RuleText.vue";
 /** 参考会员客户端外壳：顶部菜单、彩种导航、账户栏与独立页面全部由路由关联。 */
 import { computed, ref, watch, onMounted, onUnmounted } from "vue";
 import { useRoute, useRouter } from "vue-router";
@@ -291,18 +293,26 @@ function escape(event: KeyboardEvent) {
     mobileMenu.value = false;
   }
 }
+// 会员接口已按发布时间、编号倒序返回首页公告，手动查看仍使用完整列表。
+const homeNotice = computed(() => store.notices[0]);
+const rewardPanel = ref<InstanceType<typeof RewardPanel> | null>(null);
+const modalTitle = computed(() => {
+  if (modal.value === "系统公告") return homeNotice.value?.title || modal.value;
+  if (modal.value === "奖励") return rewardPanel.value?.title || modal.value;
+  return modal.value;
+});
 /** 仅进入首页时尝试自动弹出，页面停留、余额同步和定时刷新都不重新触发。 */
 function enterHome() {
   if (route.path !== "/home") {
     if (modal.value === "系统公告") modal.value = "";
     return;
   }
-  if (!store.notices.length) return;
+  if (!homeNotice.value?.body) return;
   void showHomeNotice(() => {
     if (
       route.path !== "/home" ||
       !sessionAccount.value ||
-      !store.notices.length ||
+      !homeNotice.value?.body ||
       modal.value
     )
       return false;
@@ -650,23 +660,18 @@ onUnmounted(() => {
     </div></Transition
   >
   <div v-if="modal" class="modal-backdrop" @click.self="modal = ''">
-    <section class="modal" role="dialog" aria-modal="true" :aria-label="modal">
-      <header>
-        <h2>{{ modal }}</h2>
+    <section class="modal" role="dialog" aria-modal="true" :aria-label="modalTitle">
+      <header :class="{ 'reward-header': modal === '奖励' }">
+        <h2>{{ modalTitle }}</h2>
         <button class="icon-button" aria-label="关闭弹窗" @click="modal = ''">
           <X :size="20" />
         </button>
       </header>
-      <div class="modal-body">
+      <RewardPanel v-if="modal === '奖励'" ref="rewardPanel" />
+      <div v-else class="modal-body">
         <template v-if="modal === '系统公告'">
-          <article
-            v-for="a in store.notices"
-            :key="a.id"
-            class="announcement-item home-announcement"
-          >
-            <h3>{{ a.title }}</h3>
-            <small>{{ a.published }}</small>
-            <p>{{ a.body }}</p>
+          <article v-if="homeNotice" class="home-announcement">
+            <RuleText :value="homeNotice.body" />
           </article>
           <button class="primary wide" @click="modal = ''">我知道了</button>
         </template>

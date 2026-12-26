@@ -71,7 +71,7 @@ Node.js 20.12+、Express、ws 和 mysql2。身份、注册绑定、运营配置�
 
 ## 双进程部署与维护
 
-1. 首次切换先停用内置采集的旧版 API，按迁移说明升级到版本 28。两个进程加载同一 DATABASE_URL 和 DRAW_API_KEY，使用同一数据库。生产包以 package.json 所在目录为工作目录，可从 .env.production.example 创建 .env 并填写生产配置。发布包 npm 启动命令要求当前目录存在 .env，已注入的环境变量优先。显式传入 --env-file 时跳过默认 .env。分别运行 `npm run start:lottery` 和 `npm start`，独立守护。源码目录也可分别执行 `./start-lottery.sh production` 和 `./start-server.sh production`。
+1. 首次切换先停用内置采集的旧版 API，按迁移说明升级到版本 30。两个进程加载同一 DATABASE_URL 和 DRAW_API_KEY，使用同一数据库。生产包以 package.json 所在目录为工作目录，可从 .env.production.example 创建 .env 并填写生产配置。发布包 npm 启动命令要求当前目录存在 .env，已注入的环境变量优先。显式传入 --env-file 时跳过默认 .env。分别运行 `npm run start:lottery` 和 `npm start`，独立守护。源码目录也可分别执行 `./start-lottery.sh production` 和 `./start-server.sh production`。
 2. 开奖进程不监听端口，每库只允许一个实例。先启动开奖进程再启动 API。在「游戏监控」检查开奖服务在线、心跳、最近采集、失败次数、待核查日期和待结算订单。API 维护只重启业务进程，保留开奖进程及其依赖目录。开奖进程开发模式不自动重载，修改采集代码后单独重启。
 3. 开奖服务离线或心跳过期时停止受理。已运行的开奖进程遇数据库断线会重连。数据库或整机停机期间不能保证连续采集，恢复后自动检查 15 天内缺口并补结。PC28 近期缺口同时读取已适配的博易网加拿大 28 网页核对，号码使用正式日期 JSON。网页不可用时保留正式日期接口，数据冲突时该批补采失败并重试。
 
@@ -111,4 +111,8 @@ Node.js 20.12+、Express、ws 和 mysql2。身份、注册绑定、运营配置�
 
 ## 手动结算上线
 
-先核对数据库版本 28 和待处理请求，再更新开奖进程并核实心跳中的 manualSettlement 为 true，随后切换业务 API 和管理端。新开奖进程启动自动处理排队主单及符合条件的历史未结订单，会实际派彩。仅更新 API 或升级库无法使旧开奖进程消费队列。
+先核对数据库版本 30 和待处理请求，再更新开奖进程并核实心跳中的 manualSettlement 为 true，随后切换业务 API 和管理端。新开奖进程启动自动处理排队主单及符合条件的历史未结订单，会实际派彩。仅更新 API 或升级库无法使旧开奖进程消费队列。
+
+## 广告正文图片
+
+上线时在服务端目标平台运行 npm ci --omit=dev，保留 sharp 的平台可选依赖。反向代理需将 POST /api/uploadAdImage、POST /api/previewAdImage 和 GET /api/ad-images/ 下的图片请求转发给业务 API。上传 JSON 请求体上限 7 MiB（原文件 5 MiB，含 Base64 传输开销）。会员图片请求使用同源会话，避免代理公开缓存。服务端按内容去重，上传后取消编辑或删除引用不会自动删除图片，备份时包含 ad_images。

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import RuleText from "./RuleText.vue";
 import { sound } from "../sound";
 import MobileFunds from "./MobileFunds.vue";
 import MobileMemberCenter from "./MobileMemberCenter.vue";
@@ -619,12 +620,12 @@ onUnmounted(() => window.removeEventListener("keydown", closeOnEscape));
         <article v-for="a in store.notices" :key="a.id">
           <h3>{{ a.title }}</h3>
           <small>{{ a.published }}</small>
-          <p>{{ a.body }}</p>
+          <RuleText :value="a.body" />
         </article>
         <button @click="router.push('/home')">返回主页</button>
       </section>
     </main>
-    <MobileTabs v-if="withTabs" />
+    <MobileTabs v-if="withTabs" @rewards="emit('modal', '奖励')" />
     <div v-if="drawer" class="mb-drawer-overlay" @click.self="drawer = false">
       <aside class="mb-drawer">
         <header>

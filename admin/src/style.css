@@ -231,9 +231,24 @@ header i:not(.el-icon) {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-.detail span {
+.detail > span {
   flex: 0 0 105px;
   color: #7786a0;
+}
+.rule-workspace.notice-editor {
+  flex: 1 1 100%;
+  height: clamp(280px, 45vh, 520px);
+}
+.notice-count {
+  margin-left: auto;
+  color: var(--el-text-color-secondary);
+}
+.rule-workspace.notice-preview {
+  max-height: 50vh;
+  border: 0;
+}
+.notice-preview .tiptap {
+  padding: 0;
 }
 .el-form {
   margin-top: 16px;
